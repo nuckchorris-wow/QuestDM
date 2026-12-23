@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Quest DM
 ## Notes: Keeps the party's quests in step with one main player, the dungeon master. Type /qdm
-## Version: 1.3.0
+## Version: 1.4.0
 ## Category: Quests
 ## SavedVariables: QuestDMDB
 ## SavedVariablesPerCharacter: QuestDMChar

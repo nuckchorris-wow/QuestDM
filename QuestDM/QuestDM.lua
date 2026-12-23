@@ -1,27 +1,54 @@
--- Quest DM 1.3.0 (WoW Forever): keeps the party's quests in step with one main player, the dungeon master (DM).
+-- Quest DM 1.4.0 (WoW Forever): keeps the party's quests in step with one main player, the dungeon master (DM).
 -- Everyone in the group runs it. The copies talk through hidden addon messages, and only while grouped.
 --   DM's screen:     quests someone in the party is on and she isn't, and quests she is on that someone is missing.
 --   Everyone else's: the same against the DM: quests she has that you don't, and quests you have that she doesn't.
 -- A quest that can't be shared gets a skull button: one click targets the quest giver and puts a skull on them.
 -- (Blizzard doesn't let addons place markers by themselves, so it needs that click.)
 -- A line goes away by itself once the quests match. Left-click shares the quest, right-click hides the line.
--- Visual only: no sound. It never accepts, abandons or turns in a quest, and never types in chat.
+-- On a quest the DM abandoned, right-click abandons yours too (shift + right-click hides the line).
+-- That click is the only thing that ever abandons a quest. It never accepts or turns one in, and never types in chat.
+-- Quests only some classes can do never show, for anyone. Visual only: no sound.
 -- Changes go out the moment they happen; on top of that the whole group is compared again every so often (the DM picks how often).
 -- Commands: /qdm
 
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.3.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.4.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
-local RATES, RATE = { 5, 10, 20, 30, 60, 300 }, 20   -- seconds between full re-checks: the DM's choices, and the default
+local FAST = 0.5       -- "in town": everything shows within half a second, nobody gets time to catch up first
+local RATES, RATE = { FAST, 10, 300 }, 10   -- seconds between checks: the DM's choices, and the default
 local WIDTH, HEAD, ROW, FOOT, MAX_ROWS = 240, 20, 32, 17, 6
+
+-- Quests that need a certain class (Wowhead's WoW Forever list, Dec 23, 2026: 1,056 quests). Left out of everything.
+local CLASS_QUESTS = [[
+  26-31 63 96 100 220 272 397 972 987 1103 1442 1462-1464 1470-1474 1476 1478 1485 1498-1499 1501-1513 1515-1537 1598-1599 1638-1655
+  1659-1667 1678-1686 1688-1689 1692-1693 1698-1706 1708-1719 1738-1740 1758 1778-1781 1783-1796 1798-1799 1801-1806 1818-1825 1838-1848
+  1858-1861 1879-1886 1898-1899 1919-1921 1938-1963 1978 1998-1999 2058 2205-2206 2218 2238-2239 2241-2242 2259-2260 2281-2282 2298-2300
+  2359-2360 2378-2383 2458 2460 2478-2480 2607-2609 2754 2758-2765 2771-2773 2983-2986 2996-3001 3023 3065 3082-3110 3112-3120 3321 3631
+  3681 4485-4490 4736-4739 4781-4786 4961-4965 4967-4969 4975-4976 5061 5103 5126-5127 5283 5301 5621-5680 5685-5687 5691-5693 5698-5700
+  5704-5709 5921-5932 6001-6002 6061-6076 6081-6089 6101-6103 6121-6130 6681 6701 7463 7509 7562-7564 7581-7583 7601-7603 7621-7648
+  7666-7670 8053-8079 8151 8153 8231-8236 8249-8259 8410-8425 8544 8556-8562 8592-8594 8596 8602-8603 8621-8634 8637-8641 8655-8669
+  8689-8694 8696-8712 8905-8920 8926-8927 8931-8944 8951-8959 8962-8964 8966-8968 8985 8987 8990-8991 8999-9014 9016-9022 9034 9036-9042
+  9051-9053 9055 9057-9061 9063 9082-9084 9097 9106-9107 9109 9112-9114 9116-9118 9362 9364 65593 65597 65601-65604 65610 65616
+  78088-78093 78261 78270 78307 78676 78699 79358 79360-79361 79364-79366 79442 79731 79939-79940 79945-79946 79963 79970 80411
+  80453-80455 80526 81762 81764-81766 81790 81885 81924 81944 82084 82135 82657 84124 84147-84210 84318-84319 84330 84332 84414 90789
+  90902 91208-91209 91282 91285 91294 91316-91317 91858-91862 92189 92466-92468 92479 92481-92485 92532 93030 93791 93797 94003
+  94006-94007 94013 94049-94050 94373-94375 94427 94434-94436 94438 94440-94441 94449 94465-94468 94472-94473 94494-94495 94497
+  94499-94503 94505 94616 94638 94773-94779 94789 94792-94793 94817-94826 94863-94864 94911-94914 94971 94978-94979 95034 95036 95042
+  95111 95125-95126 95140 95751 95753 95803 96016 96020 96135-96136 96204 96243 96264 96438 96449 96476 96779 96781-96786 97022
+  97168-97169 97174-97180 97182-97186 97243-97245 97257 97286 97411-97414 97447-97450 97916 97928 97946 97952 97973 98340-98342 98362
+  98393-98394 98396-98397 98404-98405 98517 98529 98574-98576 98581 98601 98731 98738-98739 99187 100282 ]]
+local classOnly = {}
+for a, b in CLASS_QUESTS:gmatch("(%d+)%-?(%d*)") do
+  for id = tonumber(a), tonumber(b) or tonumber(a) do classOnly[id] = true end
+end
 
 local db, char               -- saved settings; this character's open lines
 local me, myClass, className -- "first last", "WARRIOR", "Warrior"
 local dm                     -- key of the DM in this group (may be me), nil = nobody here is the DM
 local ready = false          -- quest log has loaded
 local grouped, joinedAt = false, 0
-local mine = {}              -- my quest log: [questID] = { title, level, class }
+local mine = {}              -- my quest log: [questID] = { title, level }
 local myDone = {}            -- turned in this session (repeatable quests are never flagged completed)
 local peers = {}             -- others running the addon: [key] = { name, class, log, q = { [questID] = flags }, done = {} }
 local roster = {}            -- everyone else in the group: [key] = { name, unit }
@@ -112,7 +139,11 @@ end
 
 local function send(kind, body)
   if not channel() then return end
-  queue[#queue + 1] = PROTO .. kind .. ":" .. body
+  local at = #queue + 1
+  if kind == "A" or kind == "R" then   -- quest changes go ahead of the less urgent things still waiting
+    while at > 1 and queue[at - 1]:sub(2, 2):find("[WDV]") do at = at - 1 end
+  end
+  table.insert(queue, at, PROTO .. kind .. ":" .. body)
   pump()
 end
 
@@ -128,10 +159,8 @@ local function b36(n)
   return s
 end
 
--- "4wC": quest ID in base 36, then C = class quest, N = the game won't let it be shared.
-local function pack(id)
-  return b36(id) .. (mine[id].class and "C" or "") .. (C_QuestLog.IsPushableQuest(id) and "" or "N")
-end
+-- "4wN": quest ID in base 36, then N = the game won't let it be shared (C = class quest, from versions before 1.4).
+local function pack(id) return b36(id) .. (C_QuestLog.IsPushableQuest(id) and "" or "N") end
 local function unpackID(s)
   local n, flags = s:match("^(%w-)([CN]*)$")
   return n and tonumber(n, 36), flags
@@ -191,6 +220,8 @@ end
 local toldVersion = false
 local checkAt, waiting = nil, {}   -- when the last full check started, and who still has to answer
 local function rate() return dm ~= me and dm and peers[dm] and peers[dm].rate or db.rate end   -- hers counts for everyone
+local function fast() return rate() < 1 end
+local function full() return math.max(rate(), 10) end   -- comparing whole quest logs: messages are limited to about one a second
 local function rateText(n) return n >= 300 and n / 60 .. " min" or n .. "s" end
 local function online(k)
   local r = roster[k]
@@ -237,7 +268,7 @@ local function titleOf(id)
   return "Quest " .. id
 end
 
-local function otherClass(flags, class) return flags:find("C") and class ~= myClass end
+local function forClass(id, flags) return classOnly[id] or flags:find("C") end   -- someone's class quest
 
 local function collect(add)
   if dm == me then
@@ -245,13 +276,13 @@ local function collect(add)
     for k, p in pairs(peers) do
       if p.log and online(k) then
         for id, flags in pairs(p.q) do
-          if not (mine[id] or leaving[id] or myDone[id] or otherClass(flags, p.class) or flagged(id)) then
+          if not (mine[id] or leaving[id] or myDone[id] or forClass(id, flags) or flagged(id)) then
             have[id] = have[id] or {}
             table.insert(have[id], k)
           end
         end
-        for id, q in pairs(mine) do
-          if not (p.q[id] or p.done[id] or (q.class and p.class ~= myClass)) then
+        for id in pairs(mine) do
+          if not (p.q[id] or p.done[id]) then
             miss[id] = miss[id] or {}
             table.insert(miss[id], k)
           end
@@ -263,10 +294,10 @@ local function collect(add)
   elseif dm and peers[dm] and peers[dm].log then
     local p = peers[dm]
     for id, flags in pairs(p.q) do
-      if not (mine[id] or leaving[id] or myDone[id] or otherClass(flags, p.class) or flagged(id)) then add("took", id, { dm }) end
+      if not (mine[id] or leaving[id] or myDone[id] or forClass(id, flags) or flagged(id)) then add("took", id, { dm }) end
     end
-    for id, q in pairs(mine) do
-      if not (p.q[id] or p.done[id] or (q.class and p.class ~= myClass)) then add("dropped", id, { dm }) end
+    for id in pairs(mine) do
+      if not (p.q[id] or p.done[id]) then add("dropped", id, { dm }) end
     end
     for id in pairs(char.took) do if mine[id] or not p.q[id] then char.took[id] = nil end end   -- these only change the wording
     for id in pairs(char.dropped) do if p.q[id] or not mine[id] then char.dropped[id] = nil end end
@@ -283,7 +314,7 @@ local function update()
     local k = kind .. ":" .. id
     seen[k] = true
     since[k] = since[k] or now
-    local at = since[k] + (waits[k] or 3)
+    local at = since[k] + math.min(waits[k] or 3, fast() and FAST or WAIT)
     if at > now then return later(at) end
     if not shown[k] then
       shown[k] = now
@@ -386,7 +417,7 @@ end
 
 function on.C(p, k, body)   -- how often this player, as DM, wants a check
   local n = tonumber(body)
-  if n and n >= 5 and n <= 3600 then p.rate = n end
+  if n and n >= FAST and n <= 3600 then p.rate = n refresh() end
 end
 
 function on.W(p, k, body)   -- who gives a quest that can't be shared
@@ -438,7 +469,7 @@ function on.A(p, k, body)   -- took a quest
   if not id then return end
   p.q[id], p.done[id], titles[id] = flags, nil, title
   checkCount(p, k, n)
-  if otherClass(flags, p.class) then return end
+  if forClass(id, flags) then return end
   if dm == me then
     if mine[id] then return end
     if flagged(id) or myDone[id] then
@@ -459,10 +490,12 @@ function on.R(p, k, body)   -- quest left the log: a = abandoned, t = turned in
   local n, code, why, title = body:match("^(%d+):(%w+):(%l):(.*)$")
   local id = tonumber(code or "", 36)
   if not id or p.log and not p.q[id] then return end   -- already know
+  local class = forClass(id, p.q[id] or "")
   trace("got", id, k .. (why == "a" and " abandoned" or " turned in"))
   p.q[id], titles[id] = nil, title
   p.done[id] = why == "t" or nil
   checkCount(p, k, n)
+  if class then return end
   if dm == me then
     if mine[id] then expect("mine:" .. id, 0) end
   elseif k == dm then
@@ -511,12 +544,15 @@ function on.S(p, k, body)   -- someone clicked a line and wants a quest I have
   if id and who == me then share(id) end
 end
 
+-- The DM abandoned this one and I still have it.
+local function droppedByDM(e) return e.kind == "dropped" and char.dropped[e.id] and mine[e.id] and true end
+
 local turn = 0
 local function clickRow(e)
   local text
   if e.kind == "note" or testing then return end
   if mine[e.id] then
-    text = not C_QuestLog.IsPushableQuest(e.id) and "Can't be shared. Use the skull by the quest giver."
+    text = not C_QuestLog.IsPushableQuest(e.id) and (droppedByDM(e) and "This one can't be shared." or "Can't be shared. Use the skull by the quest giver.")
       or InCombatLockdown() and "Will offer it after combat." or "Offered to the party."
     share(e.id)
   else
@@ -534,6 +570,18 @@ local function clickRow(e)
   refresh()
 end
 
+local function abandonToo(e)   -- same steps as the game's own Abandon button. The line goes once the quest has left my log.
+  local id, selected = e.id, C_QuestLog.GetSelectedQuest()
+  if not C_QuestLog.CanAbandonQuest(id) then
+    clicked[e.key] = { text = "The game won't let you abandon this one.", till = GetTime() + 6 }
+    return refresh()
+  end
+  C_QuestLog.SetSelectedQuest(id)
+  C_QuestLog.SetAbandonQuest()
+  if C_QuestLog.GetAbandonQuest() == id then C_QuestLog.AbandonQuest() end   -- never a different quest
+  C_QuestLog.SetSelectedQuest(selected)
+end
+
 ---------------------------------------------------------------------------------------------------
 -- my own quest log
 ---------------------------------------------------------------------------------------------------
@@ -547,8 +595,9 @@ local function readQuests()
   for i = 1, (C_QuestLog.GetNumQuestLogEntries()) do
     local q = C_QuestLog.GetInfo(i)
     if q and q.isHeader then header = q.title
-    elseif q and q.questID > 0 and not (q.isHidden or q.isTask or q.isBounty or q.isInternalOnly) then
-      log[q.questID] = { title = q.title, level = q.level, class = header == className }   -- class quests sit under the class name
+    elseif q and q.questID > 0 and not (q.isHidden or q.isTask or q.isBounty or q.isInternalOnly)
+      and not (classOnly[q.questID] or header == className) then   -- class quests new since the list was made sit under the class name
+      log[q.questID] = { title = q.title, level = q.level }
     end
   end
   return log
@@ -644,16 +693,16 @@ local function start()   -- the quest log is there: read it and say hello
   refresh()
 end
 
--- Every second while grouped: compare my log with what I told the others, and start the full check when it is due.
+-- Every second while grouped (twice a second in town): compare my log with what I told the others, and start the full check when it is due.
 local foot
 local function tick()
   if not grouped then return end
-  soon("tick", 1, tick)
+  soon("tick", fast() and FAST or 1, tick)
   if ready then rescan() end
   if ready and dm and not held then
     local since = GetTime() - (checkAt or -100)
-    if dm == me then if since >= rate() then hello("*") end
-    elseif since >= rate() + 5 and online(dm) and peers[dm] then hello(dm) end   -- she leads; this is the backup
+    if dm == me then if since >= full() then hello("*") end
+    elseif since >= full() + 5 and online(dm) and peers[dm] then hello(dm) end   -- she leads; this is the backup
   end
   foot()
 end
@@ -722,7 +771,7 @@ end
 
 -- Nobody on this line can share the quest.
 local function locked(e)
-  if e.kind == "note" or testing then return false end
+  if e.kind == "note" or testing or droppedByDM(e) then return false end
   if mine[e.id] then return not C_QuestLog.IsPushableQuest(e.id) end
   for _, k in ipairs(e.who) do
     local flags = peers[k] and peers[k].q[e.id]
@@ -741,7 +790,7 @@ local function describe(e, full)
   if e.kind == "theirs" then return who .. (#e.who > 1 and " have it. You don't." or " has it. You don't.")
   elseif e.kind == "mine" then return "Missing: " .. who
   elseif e.kind == "took" then return who .. (char.took[e.id] and " took it. You don't have it." or " has it. You don't.")
-  elseif e.kind == "dropped" then return (char.dropped[e.id] or testing) and who .. " abandoned it. You still have it." or "You have it. " .. who .. " doesn't."
+  elseif e.kind == "dropped" then return (char.dropped[e.id] or testing) and who .. " dropped it. Right-click: abandon" or "You have it. " .. who .. " doesn't."
   end
   return who .. " " .. e.text
 end
@@ -759,7 +808,10 @@ local function tip(row)
     local ask = not mine[e.id] and people(e.who) or nil
     GameTooltip:AddLine("Left-click: " .. (ask and "ask " .. ask .. " to share it" or "share it with the party"), .6, .8, 1)
   end
-  GameTooltip:AddLine("Right-click: hide this line", .6, .8, 1)
+  if droppedByDM(e) then
+    GameTooltip:AddLine("Right-click: abandon it too", 1, .5, .3)
+    GameTooltip:AddLine("Shift + right-click: hide this line", .6, .8, 1)
+  else GameTooltip:AddLine("Right-click: hide this line", .6, .8, 1) end
   GameTooltip:Show()
 end
 
@@ -799,7 +851,8 @@ local function newRow(i)
   a:SetDuration(4)
   r:SetScript("OnClick", function(self, button)
     if button == "RightButton" then
-      if not testing then hide(self.e) refresh() end
+      if testing then return end
+      if droppedByDM(self.e) and not IsShiftKeyDown() then abandonToo(self.e) else hide(self.e) refresh() end
     else clickRow(self.e) end
   end)
   r:SetScript("OnEnter", tip)
@@ -876,6 +929,7 @@ function foot()
   if testing then text = "Next check in " .. rateText(rate())
   elseif held then text = "Paused during the boss fight"
   elseif dm ~= me and not (peers[dm] and peers[dm].log) then text, spin = "Waiting for " .. short(roster[dm] and roster[dm].name or "her"), true
+  elseif fast() then text, spin = "In town: checking twice a second", true
   elseif checkAt and (now - checkAt < 1.5 or (next(waiting) and now - checkAt < math.min(6, rate() - 1))) then text, spin = "Checking quests...", true
   else
     wipe(waiting)
@@ -972,7 +1026,7 @@ local function drawSettings()
     if on then b.bg:SetColorTexture(.6, .46, 0, 1) else b.bg:SetColorTexture(.22, .22, .25, .9) end
     b:SetAlpha((allowed or on) and 1 or .35)
   end
-  S.note:SetText(allowed and "Abandons always show right away." or short(roster[dm].name) .. " picks this for the group.")
+  S.note:SetText(allowed and (fast() and "For town. New quests show right away." or "0.5s is for picking up quests in town.") or short(roster[dm].name) .. " picks this for the group.")
 end
 
 function settings()
@@ -1002,8 +1056,8 @@ function settings()
     S.rates = {}
     for i, n in ipairs(RATES) do
       local b = CreateFrame("Button", nil, S)
-      b:SetSize(34, 20)
-      b:SetPoint("TOPLEFT", S, "TOPLEFT", 8 + (i - 1) * 38, -43)
+      b:SetSize(71, 20)
+      b:SetPoint("TOPLEFT", S, "TOPLEFT", 8 + (i - 1) * 76, -43)
       b.bg = b:CreateTexture(nil, "ARTWORK")
       b.bg:SetAllPoints(b)
       b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1013,6 +1067,8 @@ function settings()
         if dm and dm ~= me then return end
         db.rate = n
         if dm then hello("*") end   -- tells the group, and starts the first one now
+        soon("tick", FAST, tick)
+        refresh()
         drawSettings()
         foot()
       end)
@@ -1141,7 +1197,8 @@ local E = {}
 function E.PLAYER_LOGIN()
   QuestDMDB, QuestDMChar = QuestDMDB or {}, QuestDMChar or {}
   db, char = QuestDMDB, QuestDMChar
-  db.sound, db.trace, db.rate = nil, db.trace or {}, db.rate or RATE
+  db.sound, db.trace = nil, db.trace or {}
+  if db.rate ~= FAST and db.rate ~= 300 then db.rate = RATE end   -- the choices before 1.4 were different
   db.npc = db.npc or {}
   for _, t in ipairs({ "took", "dropped", "hidden" }) do char[t] = char[t] or {} end
   local stamp = tonumber(QuestDM_PresetStamp) or 1
@@ -1199,7 +1256,7 @@ function E.QUEST_LOG_UPDATE()
   elseif C_QuestLog.GetNumQuestLogEntries() > 0 then soon("start", 1.5, start) end
 end
 function E.QUEST_ACCEPTED(id)
-  if not ready then return end
+  if not ready or classOnly[id] then return end
   if mine[id] then settle(id) end
   fresh[id], gone[id] = GetTime(), nil
   soon("scan", 0.1, rescan)
