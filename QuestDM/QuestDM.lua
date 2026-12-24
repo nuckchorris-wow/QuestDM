@@ -12,12 +12,12 @@
 -- Quests only some classes can do never show, for anyone. Visual only: no sound.
 -- Changes go out the moment they happen; on top of that whole quest logs are compared every so often. Everyone picks how often for
 -- their own box. When the DM checks, everyone answers right away, whatever they picked.
--- Every switch and command is in the gear on the box and under Options > AddOns, explained when you hover over it. Typed: /qdm
+-- Every switch and command is under Options > AddOns, the main ones also in the gear on the box, explained when you hover over them. Typed: /qdm
 -- The quest journal (my quest chains as trees) is in Matrix.lua.
 
 local ns = select(2, ...)   -- shared with Matrix.lua
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.6.5", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.7.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
 local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
@@ -831,12 +831,16 @@ function dropStop(i)
 end
 
 local function stillNeeded(id)
-  if mine[id] or myDone[id] or flagged(id) or char.hidden["took:" .. id] or char.hidden["theirs:" .. id] then return false end
+  if mine[id] or myDone[id] or flagged(id) then return false end
+  if route.own == id then return true end   -- I picked it in the journal: until I have it
+  if char.hidden["took:" .. id] or char.hidden["theirs:" .. id] then return false end
   for k, p in pairs(peers) do if (dm == me or k == dm) and (not p.log or p.q[id]) then return true end end
   return false
 end
 
 function checkRoute()
+  local own = route.own
+  if own and (mine[own] or myDone[own] or flagged(own)) then route.own = nil end   -- got it: from here on it's a quest like any other
   for i = #route, 1, -1 do
     local s, T = route[i], tomtom()
     for id in pairs(s.quests) do if not stillNeeded(id) then s.quests[id] = nil end end
@@ -867,7 +871,7 @@ function walkTo(list, id, sent)
   checkRoute()
   local new, first = {}, not route[1]
   for _, e in ipairs(list) do
-    local g = db.npc[e.id]
+    local g = e.spot or db.npc[e.id]
     if canPoint(g) and not stopFor(e.id) then
       local s
       for _, set in ipairs({ route, new }) do
@@ -907,6 +911,17 @@ function walkTo(list, id, sent)
   if sent and free then s = route[1] end
   if s and (free or not sent) then pointAt(s, sent) end
   return s
+end
+
+-- The journal's own arrow: where a chain starts. Only for me, and only one at a time: the last one goes when I pick another.
+function ns.canPoint(m) return canPoint({ m = m }) end
+function ns.pointTo(id, spot)
+  if not canPoint(spot) or classOnly[id] then return false end
+  route.own = id
+  walkTo({ { id = id, spot = spot } }, id)
+  local s = stopFor(id)
+  if s then pointAt(s) end
+  return s ~= nil
 end
 
 function watchTomTom()   -- remember where he points the arrow himself
@@ -1522,24 +1537,28 @@ local function switch(o, on)
 end
 
 do   -- Lua allows 200 locals in one place, so the rest stays in here
-local COMMANDS = {   -- these do something once, so they have no on and off. sure = click twice
+local COMMANDS = {   -- these do something once, so they have no on and off. sure = asks first. page = only in the game's options
   { word = "journal", verb = "Open", text = "Quest journal", tip = {
     "Opens a big book with your quest chains. Pick one on the left and it shows as a tree: what's done, where you are, what's next and where the chain ends. Class icons show where the others are.",
     "Quests for a profession stay hidden until you learn it.",
-    "The chains come from Questie's quest database. Only one person in the group needs Questie: their addon sends the chains to the others." } },
+    "The chains come from Questie's quest database. Only one person in the group needs Questie: their addon sends the chains to the others.",
+    "The tab at the bottom shows the big chains by zone." } },
+  { word = "zones", page = true, verb = "Open", text = "Chains by zone", tip = {
+    "Opens the quest journal on its second tab: the big quest chains, by the zone they start in, with who gives the first quest and where. Good to look at while you fly somewhere.",
+    "You need Questie yourself for this page." } },
   { word = "check", verb = "Check", text = "Check now", tip = { "Compares quests right now instead of waiting for the countdown. Clicking the countdown on the box does the same. Does nothing if the last check was less than 5 seconds ago." } },
   { word = "show", verb = "Show", text = "Show hidden quests", tip = { "Puts every quest you hid with a right-click back on the list, and opens the box if you closed it with the x." } },
-  { word = "set", verb = "Set", text = "Make target the DM", sure = true, tip = {
+  { word = "set", page = true, verb = "Set", text = "Make target the DM", sure = true, tip = {
     "Target a player first. That character becomes the only dungeon master, for the whole group. All characters saved before are replaced.",
-    "To add another character of hers, use the button next to this one. You can also type a name: /qdm set First Last" } },
-  { word = "alt", verb = "Add", text = "Add target as her alt", tip = {
+    "To add another character of hers, use the next button. You can also type a name: /qdm set First Last" } },
+  { word = "alt", page = true, verb = "Add", text = "Add target as her alt", tip = {
     "Target one of the dungeon master's other characters first. It's added to her list for the whole group, so it works whichever one she plays. There is room for " .. MOST_NAMES .. ".",
     "You can also type a name: /qdm alt First Last" } },
-  { word = "clear", verb = "Remove", text = "Remove the DM", sure = true, tip = { "Forgets all of the dungeon master's characters, for the whole group. Nobody gets alerts until someone sets her again." } },
-  { word = "who", verb = "List", text = "Who's running it", tip = { "Lists in chat who the dungeon master is, who in your group has Quest DM on, and your version." } },
-  { word = "test", verb = "Show", text = "Example box", tip = { "Shows a made-up list so you can see what it looks like and put the box where you want it. Click again to close it. Nobody else sees it." } },
-  { word = "menu", text = "All options", tip = { "Opens the full options page in the game's own menu: Esc, Options, AddOns, Quest DM. It has more switches, and the size of the box." } },
-  { word = "reset", verb = "Reset", text = "Reset box position", tip = { "Puts the box back on the left side of your screen and lets you drag it again." } },
+  { word = "clear", page = true, verb = "Remove", text = "Remove the DM", sure = true, tip = { "Forgets all of the dungeon master's characters, for the whole group. Nobody gets alerts until someone sets her again." } },
+  { word = "who", page = true, verb = "List", text = "Who's running it", tip = { "Lists in chat who the dungeon master is, who in your group has Quest DM on, and your version." } },
+  { word = "test", page = true, verb = "Show", text = "Example box", tip = { "Shows a made-up list so you can see what it looks like and put the box where you want it. Click again to close it. Nobody else sees it." } },
+  { word = "menu", text = "All options", tip = { "Opens the full options page in the game's own menu: Esc, Options, AddOns, Quest DM. It has more switches, the size of the box, and the rest of the commands: setting the dungeon master, who's running it, the example box and moving the box back." } },
+  { word = "reset", page = true, verb = "Reset", text = "Reset box position", tip = { "Puts the box back on the left side of your screen and lets you drag it again." } },
 }
 local TIMERS = {
   [FAST] = "For picking up quests in town. A quest that doesn't match shows within about a second. Normally everyone gets " .. WAIT .. " seconds to pick it up too before it shows. Whole quest logs are still compared every 10 seconds, because the game limits addon messages.",
@@ -1562,12 +1581,6 @@ function drawSettings()
     b.state:SetText(na and "-" or on and "on" or "off")
     if on then b.lamp:SetColorTexture(.6, .46, 0, 1) else b.lamp:SetColorTexture(.28, .28, .31, 1) end
     b:SetAlpha(na and .4 or 1)
-  end
-  for i, o in ipairs(COMMANDS) do
-    local b = S.commands[i]
-    local ask = b.sure and b.sure > GetTime()
-    b.text:SetText(ask and "Sure? Click again" or o.text)
-    if ask or o.word == "test" and testing then b.bg:SetColorTexture(.6, .46, 0, 1) else b.bg:SetColorTexture(.22, .22, .25, .9) end
   end
 end
 
@@ -1637,7 +1650,7 @@ local function buildGear()
   x:SetScript("OnClick", function() S:Hide() refresh() end)
   words(8, 6, "Quest DM settings")
   S.ask = words(8, 26, "", "GameFontHighlightSmall")
-  S.rates, S.toggles, S.commands = {}, {}, {}
+  S.rates, S.toggles = {}, {}
   for i, n in ipairs(RATES) do
     S.rates[n] = button(8 + (i - 1) * 76, 42, 71, rateText(n), function(b)
       local text, last = rateTip(n)
@@ -1673,21 +1686,13 @@ local function buildGear()
   end end
   words(8, y + 6, "Commands")
   y = y + 22
-  for i, o in ipairs(COMMANDS) do
-    S.commands[i] = button(i % 2 == 0 and 122 or 8, y, 109, o.text, function(b)
-      explain(b, o.text, o.tip, (o.sure and "Asks you to click twice. " or "") .. "Typed: /qdm " .. o.word)
-    end, function(b)
-      if o.sure and not (b.sure and b.sure > GetTime()) then
-        b.sure = GetTime() + 5
-        soon("sure " .. o.word, 5.1, drawSettings)
-        return drawSettings()
-      end
-      b.sure = nil
-      command(o.word)
-      drawSettings()
-    end)
-    if i % 2 == 0 or i == #COMMANDS then y = y + 21 end
-  end
+  local i = 0
+  for _, o in ipairs(COMMANDS) do if not o.page then
+    i = i + 1
+    button(i % 2 == 0 and 122 or 8, y, 109, o.text, function(b) explain(b, o.text, o.tip, "Typed: /qdm " .. o.word) end, function() command(o.word) end)
+    if i % 2 == 0 then y = y + 21 end
+  end end
+  if i % 2 == 1 then y = y + 21 end
   S:SetSize(WIDTH, y + 6)
 end
 
@@ -2102,7 +2107,7 @@ local function status()
     if #no > 0 then say("not running it: " .. table.concat(no, ", ")) end
   end
   say("version " .. VERSION .. ", updates: " .. PAGE)
-  say("everything is in the gear on the box, or /qdm options. Hover over anything there to see what it does.")
+  say("the main switches are in the gear on the box, everything is under Esc > Options > AddOns > Quest DM (/qdm menu). Hover over anything there to see what it does.")
 end
 
 local function pick(text)   -- a typed name, or the target
@@ -2140,6 +2145,7 @@ function command(input)
     if testing then db.folded = false say("sample list on. Drag it by the top bar. /qdm test again to close it.") end
     update()
   elseif word == "journal" or word == "matrix" then ns.toggleMatrix()
+  elseif word == "zones" then ns.toggleMatrix("zones")
   elseif word == "menu" then openOptions()
   elseif word == "check" then
     checkNow()
