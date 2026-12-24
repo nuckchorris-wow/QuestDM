@@ -1,4 +1,4 @@
--- Quest DM 1.6.0 (WoW Forever): keeps the party's quests in step with one main player, the dungeon master (DM).
+-- Quest DM 1.6.5 (WoW Forever): keeps the party's quests in step with one main player, the dungeon master (DM).
 -- Everyone in the group runs it. The copies talk through hidden addon messages, and only while grouped.
 --   DM's screen:     quests someone in the party is on and she isn't, and quests she is on that someone is missing.
 --   Everyone else's: the same against the DM: quests she has that you don't, and quests you have that she doesn't.
@@ -13,11 +13,11 @@
 -- Changes go out the moment they happen; on top of that whole quest logs are compared every so often. Everyone picks how often for
 -- their own box. When the DM checks, everyone answers right away, whatever they picked.
 -- Every switch and command is in the gear on the box and under Options > AddOns, explained when you hover over it. Typed: /qdm
--- The quest matrix (who is where in every quest chain) is in Matrix.lua.
+-- The quest journal (my quest chains as trees) is in Matrix.lua.
 
 local ns = select(2, ...)   -- shared with Matrix.lua
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.6.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.6.5", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
 local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
@@ -1414,7 +1414,7 @@ local function build()
   F.gear.icon:SetTexture("Interface\\WorldMap\\GEAR_64GREY")
   F.gear.icon:SetSize(12, 12)
   F.gear.icon:SetPoint("CENTER", F.gear, "CENTER", 0, 0)
-  F.grid = headButton("", -54, "Quest matrix: who is where in every quest chain", function() ns.toggleMatrix() end)
+  F.grid = headButton("", -54, "Quest journal: what's next in your quest chains, and where they end", function() ns.toggleMatrix() end)
   for i = 0, 3 do   -- four little squares
     local s = F.grid:CreateTexture(nil, "ARTWORK")
     s:SetSize(4, 4)
@@ -1523,8 +1523,9 @@ end
 
 do   -- Lua allows 200 locals in one place, so the rest stays in here
 local COMMANDS = {   -- these do something once, so they have no on and off. sure = click twice
-  { word = "matrix", verb = "Open", text = "Quest matrix", tip = {
-    "Opens a window with everyone's quests side by side, grouped by quest chain: who did a step, who is on it, who can turn it in, and who doesn't have it yet.",
+  { word = "journal", verb = "Open", text = "Quest journal", tip = {
+    "Opens a big book with your quest chains. Pick one on the left and it shows as a tree: what's done, where you are, what's next and where the chain ends. Class icons show where the others are.",
+    "Quests for a profession stay hidden until you learn it.",
     "The chains come from Questie's quest database. Only one person in the group needs Questie: their addon sends the chains to the others." } },
   { word = "check", verb = "Check", text = "Check now", tip = { "Compares quests right now instead of waiting for the countdown. Clicking the countdown on the box does the same. Does nothing if the last check was less than 5 seconds ago." } },
   { word = "show", verb = "Show", text = "Show hidden quests", tip = { "Puts every quest you hid with a right-click back on the list, and opens the box if you closed it with the x." } },
@@ -1763,13 +1764,21 @@ function gameOptions()
       end
     end
   end
-  header("Quest matrix")
-  api.CreateCheckbox(cat, setting("whole", "Show whole chains", false, function() return db.matrix.whole or false end, function(on)
+  header("Quest journal")
+  api.CreateCheckbox(cat, setting("whole", "Show every step", false, function() return db.matrix.whole or false end, function(on)
     db.matrix.whole = on
     ns.matrixRefresh(true)
-  end), "On: every step of a chain, also the ones long done and far ahead.\n\nOff: only the steps the group is on, and what comes next. The matrix says how many steps are left out.")
+  end), "On: every quest of a chain gets its own card.\n\nOff: long stretches become one card, such as \"5 more steps\", and side quests are only counted. Click a card like that to open it.")
+  local range = api.CreateSliderOptions(.7, 1.4, .1)
+  range:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(v) return math.floor(v * 100 + .5) .. "%" end)
+  api.CreateSlider(cat, setting("book", "Journal size", 1, function() return db.matrix.book or 1 end, function(v)
+    local was, k = db.matrix.book or 1, math.floor(v * 10 + .5) / 10
+    if db.matrix.place then for i = 1, 2 do db.matrix.place[i] = db.matrix.place[i] * was / k end end   -- the corner stays where it is
+    db.matrix.book = k
+    ns.matrixRefresh(true)
+  end), range, "Makes the whole journal bigger or smaller, the text too.")
   header("All switches")
-  push("Turn every switch on", "All on", function() setAll(true, true) end, "Turns on every checkbox above this line, except \"Show whole chains\". That's how Quest DM comes.")
+  push("Turn every switch on", "All on", function() setAll(true, true) end, "Turns on every checkbox above this line, except \"Show every step\". That's how Quest DM comes.")
   push("Turn every switch off", "All off", function() setAll(false, true) end, "Nothing is accepted, shared, pointed at or abandoned for you, and no quests show on the box. Others can still ask you to share a quest.")
   header("Commands")
   StaticPopupDialogs.QUESTDM_SURE = { text = "%s", button1 = YES, button2 = NO, timeout = 0, whileDead = true, hideOnEscape = true,
@@ -1848,13 +1857,13 @@ end
 end
 
 ---------------------------------------------------------------------------------------------------
--- what the quest matrix (Matrix.lua) needs
+-- what the quest journal (Matrix.lua) needs
 ---------------------------------------------------------------------------------------------------
 do
 -- Q asks the group which of some quests they did, K answers. Everyone hears every answer, so nothing is asked twice.
--- Only while someone has the matrix open. Versions before 1.6 don't answer: after three tries they aren't asked any more.
-local need, asked, askNo, askedAt = {}, {}, 0, -100   -- the quests on my matrix; what I asked last, and when
-local watched, toldReady, lastReady = 0, nil, ""      -- somebody has a matrix open until then; my "ready to turn in" list
+-- Only while someone has the journal open. Versions before 1.6 don't answer: after three tries they aren't asked any more.
+local need, asked, askNo, askedAt = {}, {}, 0, -100   -- the quests in my journal; what I asked last, and when
+local watched, toldReady, lastReady = 0, nil, ""      -- somebody has the journal open until then; my "ready to turn in" list
 
 local function questID(x) return x and #x < 6 and tonumber(x, 36) or nil end   -- nothing a game function would choke on
 local function isReady(id) return C_QuestLog.IsComplete(id) or C_QuestLog.ReadyForTurnIn(id) or false end
@@ -1869,6 +1878,7 @@ function ns.checkReady()   -- my objectives changed
   local list = readyList()
   local text = table.concat(list, ",")
   if text ~= lastReady then lastReady = text refresh() end
+  ns.matrixRefresh()   -- "3/8" on a card
   if GetTime() < watched and text ~= toldReady then
     toldReady = text
     table.insert(list, 1, "0@")
@@ -1876,7 +1886,7 @@ function ns.checkReady()   -- my objectives changed
   end
 end
 
-function on.Q(p, k, body)   -- this player's matrix wants to know which of these quests I did
+function on.Q(p, k, body)   -- this player's journal wants to know which of these quests I did
   local q = readParts(p, "partQ", body, function(t, x)
     if not t.no then t.no = x elseif #t < 150 then t[#t + 1] = questID(x) end
   end)
@@ -1920,7 +1930,7 @@ local function ask()
     end
     if open then ids[#ids + 1] = id new = new or not had[id] end
   end
-  local wait = (#ids == 0 and 60 or new and 3 or 15) - (now - askedAt)   -- nothing new: only says the matrix is still open
+  local wait = (#ids == 0 and 60 or new and 3 or 15) - (now - askedAt)   -- nothing new: only says the journal is still open
   if wait > 0 then return soon("ask", wait, ask) end
   table.sort(ids)
   askNo, askedAt = askNo + 1, now
@@ -1934,7 +1944,7 @@ local function ask()
 end
 function ns.ask(set)
   need = set
-  if GetTime() - askedAt > 90 then   -- the matrix was closed for a while: somebody may have done more since, and the message got lost
+  if GetTime() - askedAt > 90 then   -- the journal was closed for a while: somebody may have done more since, and the message got lost
     for _, p in pairs(peers) do p.sure = nil end
   end
   soon("ask", .5, ask)
@@ -2129,7 +2139,7 @@ function command(input)
     testing = not testing
     if testing then db.folded = false say("sample list on. Drag it by the top bar. /qdm test again to close it.") end
     update()
-  elseif word == "matrix" then ns.toggleMatrix()
+  elseif word == "journal" or word == "matrix" then ns.toggleMatrix()
   elseif word == "menu" then openOptions()
   elseif word == "check" then
     checkNow()
@@ -2235,6 +2245,7 @@ function E.QUEST_DETAIL()   -- a quest is being offered: remember by whom
   givers[GetQuestID()] = { n = name:gsub("[:|]", ""), w = w:gsub("[:|]", ""), m = pos and map or nil, x = x, y = y }
   autoAccept()
 end
+function E.SKILL_LINES_CHANGED() ns.skillsChanged() end
 function E.QUEST_FINISHED() window = nil end
 function E.GOSSIP_SHOW()   -- an NPC with several things to say: open the next quest she has
   if not db.fromNPC then return end
