@@ -1,22 +1,24 @@
--- Quest DM 1.4.0 (WoW Forever): keeps the party's quests in step with one main player, the dungeon master (DM).
+-- Quest DM 1.5.0 (WoW Forever): keeps the party's quests in step with one main player, the dungeon master (DM).
 -- Everyone in the group runs it. The copies talk through hidden addon messages, and only while grouped.
 --   DM's screen:     quests someone in the party is on and she isn't, and quests she is on that someone is missing.
 --   Everyone else's: the same against the DM: quests she has that you don't, and quests you have that she doesn't.
--- A quest that can't be shared gets a skull button: one click targets the quest giver and puts a skull on them.
--- (Blizzard doesn't let addons place markers by themselves, so it needs that click.)
+-- Only the DM hands out arrows: she clicks a quest, and whoever can't get it by sharing (can't be shared, an earlier quest is
+-- missing, too far away) gets a numbered TomTom waypoint to the quest giver, with the arrow on the first. Without TomTom: the
+-- game's own map pin. Arrow messages from anyone else are ignored, and the group's markers are never used.
 -- A line goes away by itself once the quests match. Left-click shares the quest, right-click hides the line.
 -- On a quest the DM abandoned, right-click abandons yours too (shift + right-click hides the line).
--- That click is the only thing that ever abandons a quest. It never accepts or turns one in, and never types in chat.
+-- That click is the only thing that ever abandons a quest. It never turns one in, and never types in chat.
+-- Everyone but the DM accepts quests she has by themselves, from an NPC or a share (settings or /qdm auto; hold Shift to skip).
 -- Quests only some classes can do never show, for anyone. Visual only: no sound.
 -- Changes go out the moment they happen; on top of that the whole group is compared again every so often (the DM picks how often).
 -- Commands: /qdm
 
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.4.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.5.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
-local FAST = 0.5       -- "in town": everything shows within half a second, nobody gets time to catch up first
-local RATES, RATE = { FAST, 10, 300 }, 10   -- seconds between checks: the DM's choices, and the default
+local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
+local RATES, RATE = { FAST, 10, 60 }, 10   -- seconds between checks: the DM's choices, and the default
 local WIDTH, HEAD, ROW, FOOT, MAX_ROWS = 240, 20, 32, 17, 6
 
 -- Quests that need a certain class (Wowhead's WoW Forever list, Dec 23, 2026: 1,056 quests). Left out of everything.
@@ -140,7 +142,7 @@ end
 local function send(kind, body)
   if not channel() then return end
   local at = #queue + 1
-  if kind == "A" or kind == "R" then   -- quest changes go ahead of the less urgent things still waiting
+  if kind == "A" or kind == "R" or kind == "P" then   -- quest changes go ahead of the less urgent things still waiting
     while at > 1 and queue[at - 1]:sub(2, 2):find("[WDV]") do at = at - 1 end
   end
   table.insert(queue, at, PROTO .. kind .. ":" .. body)
@@ -177,13 +179,16 @@ local function sendList(kind, items)
   for i, p in ipairs(parts) do send(kind, i .. ":" .. #parts .. ":" .. p) end
 end
 
--- Who gave a quest and where, for quests the game won't let us share. Kept in the settings, shared with the group.
+-- Who gave a quest and where, for quests someone can't get by sharing. Kept in the settings, shared with the group.
 local told = {}
+local go, offered = {}, {}   -- this session: quests sharing can't get me; quests somebody's share put on my screen, and when
+local refused = {}   -- quests I offered that someone couldn't take
+local function spotOf(g) return g.m and ("%d.%d.%d:"):format(g.m, g.x * 10000 + .5, g.y * 10000 + .5) or "" end
 local function tellGiver(id)
   local g = db.npc[id]
-  if g and dm and not told[id] and not C_QuestLog.IsPushableQuest(id) then
+  if g and dm and not told[id] and (refused[id] or not C_QuestLog.IsPushableQuest(id)) then
     told[id] = true
-    send("W", b36(id) .. ":" .. g.w .. ":" .. g.n)
+    send("W", b36(id) .. ":" .. spotOf(g) .. g.w .. ":" .. g.n)
   end
 end
 
@@ -220,9 +225,9 @@ end
 local toldVersion = false
 local checkAt, waiting = nil, {}   -- when the last full check started, and who still has to answer
 local function rate() return dm ~= me and dm and peers[dm] and peers[dm].rate or db.rate end   -- hers counts for everyone
-local function fast() return rate() < 1 end
+local function fast() return rate() <= FAST end
 local function full() return math.max(rate(), 10) end   -- comparing whole quest logs: messages are limited to about one a second
-local function rateText(n) return n >= 300 and n / 60 .. " min" or n .. "s" end
+local function rateText(n) return n >= 60 and n / 60 .. " min" or n .. "s" end
 local function online(k)
   local r = roster[k]
   return r and UnitIsConnected(r.unit)
@@ -255,7 +260,7 @@ end
 local since, waits, loud, shown = {}, {}, {}, {}   -- per line: first seen, delay before showing, new alert (glows, sorts first), shown at
 local notes, titles, asked, clicked = {}, {}, {}, {}
 local testing = false
-local draw, refresh, reopen
+local draw, refresh, reopen, checkRoute, walkTo
 
 local function expect(k, wait, alert)
   if not since[k] then waits[k], loud[k] = wait, alert or nil end
@@ -342,6 +347,7 @@ local function update()
     return a.key < b.key
   end)
   if nextAt then soon("refresh", math.max(0.1, nextAt - now), update) end
+  checkRoute()
   draw(list)
 end
 function refresh() soon("refresh", 0.1, update) end
@@ -367,7 +373,7 @@ local function updateDM()
   dm = findDM()
   if dm == was then return end
   wipe(since) wipe(waits) wipe(loud) wipe(shown) wipe(notes)
-  if was then wipe(char.took) wipe(char.dropped) wipe(char.hidden) end
+  if was then wipe(char.took) wipe(char.dropped) wipe(char.hidden) wipe(go) wipe(refused) end
   lastDone = nil
   if dm then soon("hello", 0.5, function() hello("*") end) end
   refresh()
@@ -379,6 +385,34 @@ local function saveDM(names, by, stamp)
   db.dm = { names = names, stamp = stamp or math.max(GetServerTime(), (db.dm and db.dm.stamp or 0) + 1) }
   say((dmNames() and "dungeon master is now " .. dmNames() or "dungeon master cleared") .. (by and " (by " .. by .. ")" or "") .. ".")
   updateDM()
+end
+
+---------------------------------------------------------------------------------------------------
+-- accepting the DM's quests by itself
+---------------------------------------------------------------------------------------------------
+local window, tried = nil, {}   -- the quest being offered on my screen; what I did by itself, and when
+
+local function wantIt(id)   -- she has it, I don't, and I didn't hide it
+  local p = db.auto and dm and dm ~= me and peers[dm]
+  return p and p.log and p.q[id] and not mine[id] and not forClass(id, p.q[id]) and not char.hidden["took:" .. id]
+    and not IsShiftKeyDown() and not C_QuestLog.IsOnQuest(id)
+end
+
+local function once(what)   -- a full quest log must not make it go round in circles
+  if GetTime() - (tried[what] or -100) < 10 then return false end
+  tried[what] = GetTime()
+  return true
+end
+
+local function autoAccept()
+  if not window or window ~= GetQuestID() or not wantIt(window) or QuestFlagsPVP() or QuestGetAutoAccept() or not once("accept" .. window) then return end
+  trace("auto", window)
+  AcceptQuest()
+end
+
+local function setAuto(on)
+  db.auto = on
+  say("quests the dungeon master has: " .. (on and "accepted by themselves (hold Shift to skip)" or "you accept them yourself") .. (dm == me and ". It doesn't apply while you are the dungeon master" or "") .. ".")
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -417,13 +451,39 @@ end
 
 function on.C(p, k, body)   -- how often this player, as DM, wants a check
   local n = tonumber(body)
-  if n and n >= FAST and n <= 3600 then p.rate = n refresh() end
+  if n and n >= .5 and n <= 3600 then p.rate = n refresh() end
 end
 
-function on.W(p, k, body)   -- who gives a quest that can't be shared
-  local code, w, n = body:match("^(%w+):([^:]*):([^:|]+)$")
+local function learnGiver(id, m, x, y, w, n)
+  local old = db.npc[id]
+  m, x, y = tonumber(m), tonumber(x), tonumber(y)
+  if m and m > 0 and m < 100000 and x <= 10000 and y <= 10000 then
+    db.npc[id] = { n = n:sub(1, 60), w = w:sub(1, 60), m = m, x = x / 10000, y = y / 10000 }
+    return true
+  elseif not (old and old.m) then db.npc[id] = { n = n:sub(1, 60), w = w:sub(1, 60) } end
+end
+
+local function offerOpen(id) return GetTime() - (offered[id] or -100) < 90 end   -- a share is on my screen: I can still just accept
+
+function on.W(p, k, body)   -- who gives a quest. Only words on the list: this never makes an arrow
+  local code, m, x, y, w, n = body:match("^(%w+):(%d+)%.(%d+)%.(%d+):([^:|]*):([^:|]+)$")
+  if not code then code, w, n = body:match("^(%w+):([^:|]*):([^:|]+)$") end   -- without a spot on the map
   local id = tonumber(code or "", 36)
-  if id then db.npc[id] = { n = n:sub(1, 60), w = w:sub(1, 60) } end
+  if not id then return end
+  learnGiver(id, m, x, y, w, n)
+  if dm == me and not mine[id] and not offerOpen(id) then go[id] = true end   -- the DM may click it for an arrow of her own
+end
+
+function on.P(p, k, body)   -- the DM points people to a quest giver. From anyone else: ignored
+  if k ~= dm or not db.arrows then return end
+  local code, m, x, y, who, w, n = body:match("^(%w+):(%d+)%.(%d+)%.(%d+):([^:|]+):([^:|]*):([^:|]+)$")
+  local id = tonumber(code or "", 36)
+  if not id or not p.q[id] or mine[id] or myDone[id] or flagged(id) or classOnly[id] or offerOpen(id) then return end
+  if who ~= "*" and not (";" .. who .. ";"):find(";" .. me .. ";", 1, true) then return end
+  if not learnGiver(id, m, x, y, w, n) then return end
+  trace("sent to", id, n)
+  go[id], char.hidden["took:" .. id], waits["took:" .. id] = true, nil, 0
+  walkTo({ { id = id } }, id, true)
 end
 
 local function readParts(p, slot, body, each)   -- lists can come in several messages
@@ -483,6 +543,7 @@ function on.A(p, k, body)   -- took a quest
     if mine[id] or flagged(id) then soon("done", 1, sendDone) return end
     char.took[id] = title
     expect("took:" .. id, WAIT, true)
+    if window == id then autoAccept() end   -- we were both at the NPC, she was first
   end
 end
 
@@ -514,23 +575,107 @@ end
 ---------------------------------------------------------------------------------------------------
 -- sharing
 ---------------------------------------------------------------------------------------------------
-local shareLater, sharedAt = {}, -100
+local shareLater, sharedAt = {}, -100   -- shareLater[id] = true, or { [player who asked for it] = true }
+local offer               -- my latest share: { id, at, no = { who said no }, who = only for these players }
+local replies = {}        -- the game's own answers to a share: { pattern, true = the quest giver may help, false = no use }
+
+-- Read from the client's own texts, so it works in any language. Declined, busy, full log and the like get no arrow.
+local HELPS = { "INVALID", "PREREQ", "LEVEL", "FACTION", "REPUTATION", "FAR", "RANGE", "DISTANCE" }
+local function readReplies()
+  for name, s in pairs(_G) do
+    if type(name) == "string" and type(s) == "string" and name:find("^ERR_QUEST_PUSH_") and s:find("%a") and s:find("%%")
+      and not (name:find("SUCCESS") or name:find("ACCEPTED") or name:find("RECIPIENT")) then
+      local helps = false
+      for _, word in ipairs(HELPS) do if name:find(word) then helps = true end end
+      s = s:gsub("%%%d?%$?s", "\1"):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("\1", ".+")
+      replies[#replies + 1] = { "^" .. s .. "$", helps }
+    end
+  end
+end
+
+-- Who should have this quest and doesn't: { [key] = true }
+local function missingIt(id)
+  local t = {}
+  for k, p in pairs(peers) do
+    if (dm == me or k == dm) and p.log and online(k) and not (p.q[id] or p.done[id]) then t[k] = true end
+  end
+  return t
+end
+
+-- The DM's click ends here for whoever can't get the quest by sharing: an arrow in their own TomTom.
+local function sendArrow(id, who)
+  local g, list = db.npc[id], {}
+  if dm ~= me or not (g and g.m) then return nil end
+  for k in pairs(who) do list[#list + 1] = k end
+  if #list == 0 then return nil end
+  table.sort(list)
+  local names = table.concat(list, ";")
+  if #names > 90 then names = "*" end   -- a raid: everyone who lacks it
+  send("P", b36(id) .. ":" .. spotOf(g) .. names .. ":" .. g.w .. ":" .. g.n)
+  return list
+end
+
+local function notTaken(o, who)   -- this share didn't get the quest to everyone it was for (who: only look at these)
+  if not mine[o.id] then return end
+  local left = missingIt(o.id)
+  for k in pairs(left) do if o.no[k] or (who and not who[k]) then left[k] = nil end end
+  if not next(left) then return end
+  refused[o.id], told[o.id] = true, nil
+  if dm == me then sendArrow(o.id, left) else tellGiver(o.id) end
+  refresh()
+end
+
+local function shareReply(text)
+  local o = offer
+  if not o or GetTime() - o.at > 12 or secret(text) or type(text) ~= "string" then return end
+  for _, r in ipairs(replies) do
+    if text:find(r[1]) then
+      if o.said == text then return end   -- the same answer on both events
+      o.said = text
+      trace(r[2] and "refused" or "no", o.id, text)
+      clicked[(dm == me and "mine:" or "dropped:") .. o.id] = { text = text, till = GetTime() + 8 }
+      local who
+      for k, x in pairs(roster) do if text:find(x.name, 1, true) then who = k end end
+      if not who then
+        for k, x in pairs(roster) do if text:find(x.name:match("^%S+"), 1, true) then who = k end end
+      end
+      if r[2] and not (o.who and who and not o.who[who]) then   -- when a player asked for it, only that player gets an arrow
+        notTaken(o, who and { [who] = true } or o.who)
+      end
+      if who then o.no[who] = true end   -- answered: the 12 second check is for the others
+      return refresh()
+    end
+  end
+end
 
 local share
 local function shareNext()
-  local id = next(shareLater)
-  if id then shareLater[id] = nil share(id) end
+  local id, who = next(shareLater)
+  if id then
+    shareLater[id] = nil
+    share(id, who ~= true and who or nil)
+  end
 end
 
-function share(id)   -- offer one of my quests to the party (the game blocks this in combat)
+local function shareSoon(id, who)   -- my own click counts for everyone, so a player asking for the same quest doesn't narrow it
+  local q = shareLater[id]
+  if q == true or not who then shareLater[id] = true return end
+  shareLater[id] = q or {}
+  for k in pairs(who) do shareLater[id][k] = true end
+end
+
+function share(id, who)   -- offer one of my quests to the party (the game blocks this in combat). who: { [player who asked] = true }
   if not mine[id] or not IsInGroup() then return end
-  if InCombatLockdown() then shareLater[id] = true return end
+  if InCombatLockdown() then return shareSoon(id, who) end
   if not C_QuestLog.IsPushableQuest(id) then return end
   local wait = sharedAt + 3 - GetTime()   -- one at a time: a second offer while the first is open fails
-  if wait > 0 then shareLater[id] = true soon("share", wait, shareNext) return end
-  sharedAt = GetTime()
+  if wait > 0 then shareSoon(id, who) soon("share", wait, shareNext) return end
+  sharedAt, refused[id] = GetTime(), nil
   local index, selected = C_QuestLog.GetLogIndexForQuestID(id), C_QuestLog.GetSelectedQuest()
   if index then
+    local o = { id = id, at = sharedAt, no = {}, who = who }
+    offer = o
+    C_Timer.After(12, function() notTaken(o, o.who) end)   -- no word from the game: whoever still lacks it needs the quest giver
     C_QuestLog.SetSelectedQuest(id)
     QuestLogPushQuest(index)
     C_QuestLog.SetSelectedQuest(selected)
@@ -541,18 +686,177 @@ end
 function on.S(p, k, body)   -- someone clicked a line and wants a quest I have
   local code, who = body:match("^(%w+):(.*)$")
   local id = tonumber(code or "", 36)
-  if id and who == me then share(id) end
+  if id and who == me then share(id, { [k] = true }) end
 end
 
+---------------------------------------------------------------------------------------------------
+-- my own arrows to quest givers
+---------------------------------------------------------------------------------------------------
+local route = {}   -- stops in walking order: { no, n = NPC, m, x, y, quests = { [questID] = true }, uid = TomTom waypoint }
+local hisArrow            -- what he had TomTom pointing at himself: gets it back when my stops are done
+local function tomtom() return rawget(_G, "TomTom") end
+
+local function canPoint(g) return g and g.m and (tomtom() or C_Map.CanSetUserWaypointOnMap(g.m)) and true or false end
+
+local function stopFor(id)
+  for i, s in ipairs(route) do if s.quests[id] then return s, i end end
+end
+
+local function world(m, x, y)
+  if not m then return nil end
+  local continent, pos = C_Map.GetWorldPosFromMapPos(m, CreateVector2D(x, y))
+  if not pos then return nil end
+  return continent, pos:GetXY()
+end
+
+local function myPin()   -- the game's map pin is still the one I set
+  local at, pin = C_Map.GetUserWaypoint(), char.pin
+  if not (at and pin) then return false end
+  local x, y = at.position:GetXY()
+  return at.uiMapID == pin.m and math.abs(x - pin.x) < .001 and math.abs(y - pin.y) < .001
+end
+
+local function clearPin()
+  if char.pin and myPin() then C_Map.ClearUserWaypoint() end
+  char.pin = nil
+end
+
+local function pointAt(s, sent)
+  local T = tomtom()
+  if T then
+    if s.uid then T:SetCrazyArrow(s.uid, 15, s.uid.title) end
+  elseif sent and C_Map.GetUserWaypoint() and not myPin() then return   -- there is only one pin and it is his: he can click the line
+  elseif C_Map.CanSetUserWaypointOnMap(s.m) and C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(s.m, s.x, s.y)) then
+    char.pin = { m = s.m, x = s.x, y = s.y }
+    C_SuperTrack.SetSuperTrackedUserWaypoint(true)
+  end
+end
+
+-- Take one stop off. If the arrow was on it, it moves to the lowest number left. Arrows I didn't make are left alone.
+local function dropStop(i)
+  local s, T, wasOn = table.remove(route, i), tomtom(), false
+  if T then
+    if s.uid and T:IsValidWaypoint(s.uid) then
+      local on = not T:IsCrazyArrowEmpty()
+      T:RemoveWaypoint(s.uid)
+      wasOn = on and T:IsCrazyArrowEmpty()
+    end
+  elseif char.pin and char.pin.x == s.x and char.pin.y == s.y then
+    wasOn = myPin()
+    clearPin()
+  end
+  if wasOn and route[1] then pointAt(route[1])
+  elseif wasOn and T and hisArrow and T:IsValidWaypoint(hisArrow) then T:SetCrazyArrow(hisArrow, 15, hisArrow.title) end
+end
+
+local function stillNeeded(id)
+  if mine[id] or myDone[id] or flagged(id) or char.hidden["took:" .. id] or char.hidden["theirs:" .. id] then return false end
+  for k, p in pairs(peers) do if (dm == me or k == dm) and (not p.log or p.q[id]) then return true end end
+  return false
+end
+
+function checkRoute()
+  for i = #route, 1, -1 do
+    local s, T = route[i], tomtom()
+    for id in pairs(s.quests) do if not stillNeeded(id) then s.quests[id] = nil end end
+    if not next(s.quests) or (T and not (s.uid and T:IsValidWaypoint(s.uid))) then dropStop(i) end   -- done, or he cleared it himself
+  end
+end
+
+-- Put a stop on TomTom's map under this number. A new number means a new waypoint; the arrow stays on it if it was there.
+local function number(s, no)
+  local T, wasOn = tomtom(), false
+  if s.no == no and s.uid then return end
+  s.no = no
+  if not T then return end
+  if s.uid then
+    local on = not T:IsCrazyArrowEmpty()
+    T:RemoveWaypoint(s.uid)
+    wasOn = on and T:IsCrazyArrowEmpty()
+  end
+  local callbacks = T:DefaultCallbacks()
+  callbacks.distance = {}   -- no arrival sound, and it stays until the quest is taken
+  s.uid = T:AddWaypoint(s.m, s.x, s.y, { title = no .. " " .. s.n, from = "Quest DM", persistent = false, silent = true, crazy = false, callbacks = callbacks })
+  if wasOn then pointAt(s) end
+end
+
+-- Everyone who gives a quest I need gets one stop. The first stop stays first, the others are walked nearest next.
+-- sent: the DM did this, so an arrow already on one of her stops stays where it is.
+function walkTo(list, id, sent)
+  checkRoute()
+  local new, first = {}, not route[1]
+  for _, e in ipairs(list) do
+    local g = db.npc[e.id]
+    if canPoint(g) and not stopFor(e.id) then
+      local s
+      for _, set in ipairs({ route, new }) do
+        for _, x in ipairs(set) do if x.n == g.n and x.m == g.m then s = x end end
+      end
+      if not s then
+        s = { n = g.n, m = g.m, x = g.x, y = g.y, quests = {} }
+        new[#new + 1] = s
+      end
+      s.quests[e.id] = true
+    end
+  end
+  local added = #new > 0
+  if added then
+    local c, x, y
+    if first then
+      local m = C_Map.GetBestMapForUnit("player")
+      local pos = m and C_Map.GetPlayerMapPosition(m, "player")
+      if pos then c, x, y = world(m, pos:GetXY()) end
+    else c, x, y = world(route[1].m, route[1].x, route[1].y) end
+    while route[2] do new[#new + 1] = table.remove(route, 2) end
+    while new[1] do
+      local best, bestAt, bc, bx, by
+      for i, s in ipairs(new) do
+        local sc, sx, sy = world(s.m, s.x, s.y)
+        local far = c and sc == c and (sx - x) ^ 2 + (sy - y) ^ 2 or math.huge
+        if not best or far < best then best, bestAt, bc, bx, by = far, i, sc, sx, sy end
+      end
+      route[#route + 1] = table.remove(new, bestAt)
+      if bc then c, x, y = bc, bx, by end
+    end
+    for i, s in ipairs(route) do number(s, i == 1 and (s.no or 1) or route[i - 1].no + 1) end
+  end
+  local s = added and not sent and route[1] or stopFor(id)   -- nothing new to add: the arrow goes to the line that was clicked
+  local T = tomtom()
+  local free = first or T and T:IsCrazyArrowEmpty()   -- nothing on the arrow
+  if sent and free then s = route[1] end
+  if s and (free or not sent) then pointAt(s, sent) end
+  return s
+end
+
+local function watchTomTom()   -- remember where he points the arrow himself
+  local T = tomtom()
+  if not T then return end
+  hooksecurefunc(T, "SetCrazyArrow", function(_, uid)
+    for _, s in ipairs(route) do if s.uid == uid then return end end
+    if type(uid) == "table" then hisArrow = uid end
+  end)
+end
+
+---------------------------------------------------------------------------------------------------
+-- clicks on the list
+---------------------------------------------------------------------------------------------------
 -- The DM abandoned this one and I still have it.
 local function droppedByDM(e) return e.kind == "dropped" and char.dropped[e.id] and mine[e.id] and true end
 
+local needGiver, people
 local turn = 0
-local function clickRow(e)
+local function clickRow(e, list)
   local text
   if e.kind == "note" or testing then return end
-  if mine[e.id] then
-    text = not C_QuestLog.IsPushableQuest(e.id) and (droppedByDM(e) and "This one can't be shared." or "Can't be shared. Use the skull by the quest giver.")
+  if needGiver(e) then
+    local need = {}
+    for _, x in ipairs(list) do if needGiver(x) then need[#need + 1] = x end end
+    local s, g = walkTo(need, e.id), db.npc[e.id]
+    text = s and "Arrow is on " .. s.no .. " " .. s.n .. (#route > 1 and " (" .. #route .. " stops)" or "") or "Get it from " .. g.n .. ", " .. g.w
+  elseif mine[e.id] then
+    local arrows = not C_QuestLog.IsPushableQuest(e.id) and sendArrow(e.id, missingIt(e.id))
+    text = arrows and "Sent an arrow to " .. people(arrows) .. "."
+      or not C_QuestLog.IsPushableQuest(e.id) and "This one can't be shared."
       or InCombatLockdown() and "Will offer it after combat." or "Offered to the party."
     share(e.id)
   else
@@ -585,7 +889,7 @@ end
 ---------------------------------------------------------------------------------------------------
 -- my own quest log
 ---------------------------------------------------------------------------------------------------
-local giver   -- the quest window that is open: { id, n = NPC, w = where }
+local givers = {}   -- quest windows I had open: [questID] = { n = NPC, w = where, m, x, y }. By quest, for when I click through them fast.
 local fresh, gone, abandoned, turnedIn, doneBefore, missing = {}, {}, {}, {}, {}, {}
 
 local function byButton(id) return abandoned[id] and GetTime() - abandoned[id] < 10 end   -- I clicked Abandon just now
@@ -608,11 +912,12 @@ local function took(id)
   fresh[id], myDone[id], turnedIn[id], abandoned[id], recent[id] = nil, nil, nil, nil, nil
   doneBefore[id] = flagged(id) or nil
   trace("took", id)
-  if giver and giver.id == id then db.npc[id], told[id] = { n = giver.n, w = giver.w }, nil end
+  go[id], offered[id], refused[id] = nil, nil, nil
+  if givers[id] then db.npc[id], givers[id], told[id] = givers[id], nil, nil end
   if dm then
     send("A", count(mine) + count(leaving) .. ":" .. pack(id) .. ":" .. q.level .. ":" .. q.title:sub(1, 150))
     tellGiver(id)
-    if dm == me then expect("mine:" .. id, C_QuestLog.IsPushableQuest(id) and WAIT or 2, true)   -- can't share: show the skull while she's still there
+    if dm == me then expect("mine:" .. id, C_QuestLog.IsPushableQuest(id) and WAIT or 2, true)   -- can't share: show it while she's still there
     else expect("dropped:" .. id, WAIT) end
   end
 end
@@ -639,7 +944,7 @@ end
 local function lose(id)   -- a quest left my log. Known abandon: tell everyone now. Otherwise wait a second for a turn-in.
   local q = mine[id]
   if not q then return end
-  mine[id], missing[id], fresh[id], gone[id], leaving[id] = nil, nil, nil, GetTime(), q
+  mine[id], missing[id], fresh[id], refused[id], gone[id], leaving[id] = nil, nil, nil, nil, GetTime(), q
   if byButton(id) then settle(id)
   else C_Timer.After(1, function() if leaving[id] == q then settle(id) end end) end
   refresh()
@@ -693,11 +998,11 @@ local function start()   -- the quest log is there: read it and say hello
   refresh()
 end
 
--- Every second while grouped (twice a second in town): compare my log with what I told the others, and start the full check when it is due.
+-- Every second while grouped: compare my log with what I told the others, and start the full check when it is due.
 local foot
 local function tick()
   if not grouped then return end
-  soon("tick", fast() and FAST or 1, tick)
+  soon("tick", 1, tick)
   if ready then rescan() end
   if ready and dm and not held then
     local since = GetTime() - (checkAt or -100)
@@ -715,7 +1020,7 @@ local function readGroup()
   if not IsInGroup() then
     if grouped or now - joinedAt > 20 then wipe(char.took) wipe(char.dropped) wipe(char.hidden) end
     grouped, dm, lastDone, held, checkAt = false, nil, nil, false, nil
-    for _, t in ipairs({ peers, waiting, recent, roster, queue, since, waits, loud, shown, notes, clicked, shareLater }) do wipe(t) end
+    for _, t in ipairs({ peers, waiting, recent, roster, queue, since, waits, loud, shown, notes, clicked, shareLater, go, offered, refused }) do wipe(t) end
     return refresh()
   end
   local raid, n = IsInRaid(), GetNumGroupMembers()
@@ -760,7 +1065,7 @@ local F, rows, scroll, entries, closed = nil, {}, 0, {}, false
 function reopen() closed = false end   -- a new alert brings a closed box back
 local COLOR = { theirs = { .9, .3, .25 }, mine = { 1, .82, 0 }, took = { .3, .65, 1 }, dropped = { 1, .5, .1 }, note = { .6, .6, .6 } }
 
-local function people(who)
+function people(who)
   local t = {}
   for i, k in ipairs(who) do
     if i > 3 then t[#t + 1] = "+" .. (#who - 3) break end
@@ -780,11 +1085,21 @@ local function locked(e)
   return true
 end
 
+function needGiver(e)   -- I lack it, sharing won't get it to me, and we know who gives it
+  return e.kind ~= "note" and not testing and not mine[e.id] and db.npc[e.id] ~= nil and (go[e.id] or locked(e)) and true or false
+end
+
 local function describe(e, full)
   if clicked[e.key] and not full then return clicked[e.key].text end
   local who, g = people(e.who), db.npc[e.id]
+  if not full and needGiver(e) then
+    local s = stopFor(e.id)
+    if s then return "Stop " .. s.no .. ": " .. g.n .. ", " .. g.w end
+    return canPoint(g) and "Click: arrow to " .. g.n or "Get it from " .. g.n .. ", " .. g.w
+  end
+  if not full and e.kind == "mine" and refused[e.id] and not locked(e) then return "Missing: " .. who .. (g and g.m and ". Sent an arrow." or ". Couldn't take it.") end
   if not full and locked(e) then
-    if not mine[e.id] then return g and "Get it from " .. g.n .. ", " .. g.w or who .. " has it. Can't be shared." end
+    if not mine[e.id] then return who .. " has it. Can't be shared." end
     if not char.dropped[e.id] then return (e.kind == "mine" and "Missing: " .. who or who .. " doesn't have it") .. ". Can't be shared." end
   end
   if e.kind == "theirs" then return who .. (#e.who > 1 and " have it. You don't." or " has it. You don't.")
@@ -801,12 +1116,17 @@ local function tip(row)
   GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
   GameTooltip:SetText(e.title, 1, .82, 0)
   GameTooltip:AddLine(describe(e, true), 1, 1, 1, true)
-  if locked(e) then
-    local g = db.npc[e.id]
-    GameTooltip:AddLine("Can't be shared." .. (g and " Quest giver: " .. g.n .. ", " .. g.w or ""), 1, .6, .4, true)
+  local g = db.npc[e.id]
+  if g and (needGiver(e) or locked(e)) then GameTooltip:AddLine("Quest giver: " .. g.n .. ", " .. g.w, 1, 1, 1, true) end
+  if needGiver(e) then
+    if canPoint(g) then GameTooltip:AddLine("Left-click: your own arrow to every quest giver you need", .6, .8, 1, true) end
+  elseif locked(e) then
+    GameTooltip:AddLine("Can't be shared.", 1, .6, .4, true)
+    if e.kind == "mine" and g and g.m then GameTooltip:AddLine("Left-click: send them an arrow to " .. g.n, .6, .8, 1, true) end
   elseif e.kind ~= "note" then
     local ask = not mine[e.id] and people(e.who) or nil
     GameTooltip:AddLine("Left-click: " .. (ask and "ask " .. ask .. " to share it" or "share it with the party"), .6, .8, 1)
+    if e.kind == "mine" and g and g.m then GameTooltip:AddLine("Whoever can't take it gets an arrow to " .. g.n, .6, .8, 1, true) end
   end
   if droppedByDM(e) then
     GameTooltip:AddLine("Right-click: abandon it too", 1, .5, .3)
@@ -853,56 +1173,11 @@ local function newRow(i)
     if button == "RightButton" then
       if testing then return end
       if droppedByDM(self.e) and not IsShiftKeyDown() then abandonToo(self.e) else hide(self.e) refresh() end
-    else clickRow(self.e) end
+    else clickRow(self.e, entries) end
   end)
   r:SetScript("OnEnter", tip)
   r:SetScript("OnLeave", function() GameTooltip:Hide() end)
   return r
-end
-
--- Skull buttons. The game only lets a real click on a "secure" button place a marker, and it locks such buttons in combat,
--- so they float over the rows instead of being part of the box, and are put away while fighting.
-local skulls, dragging = {}, false
-local function placeSkulls()
-  if InCombatLockdown() then return end
-  for i, r in ipairs(rows) do
-    local b = skulls[i]
-    if F:IsShown() and r:IsShown() and r.locked and not dragging then
-      local g = db.npc[r.e.id]
-      b.e, b.npc = r.e, g and g.n
-      b:SetAttribute("macrotext", g and "/cleartarget\n/targetexact " .. g.n .. "\n/tm !8" or "/tm !8")
-      b:ClearAllPoints()
-      b:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", r:GetRight() - UIParent:GetLeft() - 28, r:GetBottom() - UIParent:GetBottom() + 5)
-      b:Show()
-    else b:Hide() end
-  end
-end
-
-local function newSkull()
-  local b = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
-  b:SetSize(22, 22)
-  b:SetFrameStrata("MEDIUM")
-  b:RegisterForClicks("AnyUp", "AnyDown")
-  b:SetAttribute("type", "macro")
-  local icon = b:CreateTexture(nil, "ARTWORK")
-  icon:SetAllPoints(b)
-  icon:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_8")
-  b:SetScript("PostClick", function(self, _, down)
-    if down then return end
-    local target = nameOf("target")
-    clicked[self.e.key] = { till = GetTime() + 6, text = not target and (self.npc and "Too far from " .. self.npc .. "." or "Target the quest giver first.")
-      or "Skull is on " .. target .. "." }
-    refresh()
-  end)
-  b:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText("Mark the quest giver", 1, .82, 0)
-    GameTooltip:AddLine(self.npc and "Click near " .. self.npc .. " to put a skull on them." or "Target the quest giver, then click to put a skull on them.", 1, 1, 1, true)
-    GameTooltip:Show()
-  end)
-  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  b:Hide()
-  return b
 end
 
 local function headButton(text, x, fn)
@@ -929,7 +1204,7 @@ function foot()
   if testing then text = "Next check in " .. rateText(rate())
   elseif held then text = "Paused during the boss fight"
   elseif dm ~= me and not (peers[dm] and peers[dm].log) then text, spin = "Waiting for " .. short(roster[dm] and roster[dm].name or "her"), true
-  elseif fast() then text, spin = "In town: checking twice a second", true
+  elseif fast() then text, spin = "In town: checking every second", true
   elseif checkAt and (now - checkAt < 1.5 or (next(waiting) and now - checkAt < math.min(6, rate() - 1))) then text, spin = "Checking quests...", true
   else
     wipe(waiting)
@@ -945,7 +1220,7 @@ function foot()
   F.status:SetPoint("LEFT", F.foot, "LEFT", spin and 24 or 9, 0)
 end
 
-local settings
+local settings, drawSettings, settingsOpen
 local function build()
   F = CreateFrame("Frame", "QuestDMFrame", UIParent)
   F:SetSize(WIDTH, HEAD)
@@ -964,17 +1239,15 @@ local function build()
   F.head:SetHeight(HEAD)
   F.head:RegisterForDrag("LeftButton")
   F.head:SetScript("OnDragStart", function()
-    dragging = true
-    placeSkulls()
+    if db.locked then return end
     F:StartMoving()
   end)
   F.head:SetScript("OnDragStop", function()
+    if db.locked then return end
     F:StopMovingOrSizing()
     F:SetUserPlaced(false)
     db.pos = { F:GetLeft() - UIParent:GetLeft(), F:GetTop() - UIParent:GetTop() }
     place()
-    dragging = false
-    placeSkulls()
   end)
   F.label = F.head:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   F.label:SetPoint("LEFT", F.head, "LEFT", 7, 0)
@@ -1011,14 +1284,21 @@ local function build()
   F.status = F.foot:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   F.more = F.foot:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   F.more:SetPoint("RIGHT", F.foot, "RIGHT", -7, 0)
-  for i = 1, MAX_ROWS do rows[i], skulls[i] = newRow(i), newSkull() end
+  for i = 1, MAX_ROWS do rows[i] = newRow(i) end
   place()
   F:Hide()
 end
 
 -- Settings window: the gear on the box, or /qdm options
 local S
-local function drawSettings()
+local TOGGLES = {   -- others = means nothing for the DM herself
+  { key = "auto", text = "Accept HER quests for me", others = true },
+  { key = "arrows", text = "Arrows from HER clicks", others = true },
+  { key = "quiet", text = "Hide this box when all matches" },
+  { key = "locked", text = "Lock the box in place" },
+}
+function settingsOpen() return S and S:IsShown() end
+function drawSettings()
   if not S or not S:IsShown() then return end
   local allowed = dm == me or not dm
   for n, b in pairs(S.rates) do
@@ -1026,14 +1306,22 @@ local function drawSettings()
     if on then b.bg:SetColorTexture(.6, .46, 0, 1) else b.bg:SetColorTexture(.22, .22, .25, .9) end
     b:SetAlpha((allowed or on) and 1 or .35)
   end
-  S.note:SetText(allowed and (fast() and "For town. New quests show right away." or "0.5s is for picking up quests in town.") or short(roster[dm].name) .. " picks this for the group.")
+  S.note:SetText(allowed and (fast() and "For town. New quests show right away." or "1s is for picking up quests in town.") or short(roster[dm].name) .. " picks this for the group.")
+  for i, o in ipairs(TOGGLES) do
+    local b, off = S.toggles[i], o.others and dm == me   -- these do nothing for the DM herself
+    local on = db[o.key] and not off
+    b.text:SetText((o.text:gsub("HER", dm and dm ~= me and short(roster[dm].name) .. "'s" or "the DM's")))
+    b.state:SetText(off and "-" or on and "on" or "off")
+    if on then b.lamp:SetColorTexture(.6, .46, 0, 1) else b.lamp:SetColorTexture(.28, .28, .31, 1) end
+    b:SetAlpha(off and .4 or 1)
+  end
 end
 
 function settings()
-  if S and S:IsShown() then S:Hide() return end
+  if S and S:IsShown() then S:Hide() return refresh() end
   if not S then
     S = CreateFrame("Frame", nil, UIParent)
-    S:SetSize(WIDTH, 92)
+    S:SetSize(WIDTH, 92 + #TOGGLES * 21)
     S:SetFrameStrata("DIALOG")
     S:SetClampedToScreen(true)
     S:EnableMouse(true)
@@ -1052,7 +1340,7 @@ function settings()
     x.text = x:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     x.text:SetPoint("CENTER", x, "CENTER", 0, 0)
     x.text:SetText("x")
-    x:SetScript("OnClick", function() S:Hide() end)
+    x:SetScript("OnClick", function() S:Hide() refresh() end)
     S.rates = {}
     for i, n in ipairs(RATES) do
       local b = CreateFrame("Button", nil, S)
@@ -1067,7 +1355,6 @@ function settings()
         if dm and dm ~= me then return end
         db.rate = n
         if dm then hello("*") end   -- tells the group, and starts the first one now
-        soon("tick", FAST, tick)
         refresh()
         drawSettings()
         foot()
@@ -1075,12 +1362,39 @@ function settings()
       S.rates[n] = b
     end
     S.note = S:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    S.note:SetPoint("BOTTOMLEFT", S, "BOTTOMLEFT", 8, 8)
+    S.note:SetPoint("TOPLEFT", S, "TOPLEFT", 8, -69)
+    S.toggles = {}
+    for i, o in ipairs(TOGGLES) do
+      local b = CreateFrame("Button", nil, S)
+      b:SetSize(223, 18)
+      b:SetPoint("TOPLEFT", S, "TOPLEFT", 8, -88 - (i - 1) * 21)
+      b.bg = b:CreateTexture(nil, "BORDER")
+      b.bg:SetAllPoints(b)
+      b.bg:SetColorTexture(.16, .16, .18, .9)
+      b.state = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      b.state:SetPoint("CENTER", b, "RIGHT", -17, 0)
+      b.lamp = b:CreateTexture(nil, "ARTWORK")
+      b.lamp:SetSize(34, 18)
+      b.lamp:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+      b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      b.text:SetPoint("LEFT", b, "LEFT", 6, 0)
+      b:SetScript("OnClick", function()
+        if o.others and dm == me then return end
+        db[o.key] = not db[o.key]
+        if o.key == "arrows" and not db.arrows then
+          for n = #route, 1, -1 do dropStop(n) end
+        end
+        refresh()
+        drawSettings()
+      end)
+      S.toggles[i] = b
+    end
   end
   S:ClearAllPoints()
   if F:IsShown() then S:SetPoint("TOPLEFT", F, "TOPRIGHT", 4, 0) else S:SetPoint("CENTER", UIParent, "CENTER", 0, 100) end
   S:Show()
   drawSettings()
+  refresh()   -- a hidden box comes back while the settings are open
 end
 
 local SAMPLE = {
@@ -1095,7 +1409,9 @@ function draw(list)
   entries = list
   local n, open = #list, not db.folded
   scroll = math.max(0, math.min(scroll, n - MAX_ROWS))
-  if not testing and (closed or not dm) then F:Hide() placeSkulls() return end   -- up the whole time while grouped with the DM
+  if not testing and (closed or not dm) then F:Hide() return end   -- up the whole time while grouped with the DM
+  local compared = dm == me and next(peers) or dm ~= me and dm and peers[dm] and peers[dm].log
+  if not testing and db.quiet and n == 0 and compared and not settingsOpen() then F:Hide() return end   -- his choice: only when something is off
   local hidden = count(char.hidden)
   if testing then F.label:SetText("Quest DM test: " .. n)
   elseif n > 0 then F.label:SetText("Quests out of sync: " .. n)
@@ -1107,9 +1423,6 @@ function draw(list)
     local e = open and list[i + scroll] or nil
     r.e = e
     if e then
-      r.locked = locked(e)
-      r.title:SetPoint("TOPRIGHT", r, "TOPRIGHT", r.locked and -32 or -6, -3)   -- room for the skull
-      r.sub:SetPoint("TOPRIGHT", r, "TOPRIGHT", r.locked and -32 or -6, -18)
       r.title:SetText(e.title)
       r.sub:SetText(describe(e))
       r.strip:SetColorTexture(unpack(COLOR[e.kind]))
@@ -1125,7 +1438,6 @@ function draw(list)
   F:Show()
   foot()
   drawSettings()
-  placeSkulls()
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -1143,7 +1455,7 @@ local function status()
     if #no > 0 then say("not running it: " .. table.concat(no, ", ")) end
   end
   say("version " .. VERSION .. ", updates: " .. PAGE)
-  say("/qdm set (target or name), /qdm alt (add her alt), /qdm clear, /qdm options, /qdm show, /qdm test, /qdm reset")
+  say("/qdm set (target or name), /qdm alt (add her alt), /qdm clear, /qdm auto, /qdm options, /qdm show, /qdm test, /qdm reset")
 end
 
 local function pick(text)   -- a typed name, or the target
@@ -1176,15 +1488,20 @@ local function command(input)
     testing = not testing
     if testing then db.folded = false say("sample list on. Drag it by the top bar. /qdm test again to close it.") end
     update()
+  elseif word == "auto" then
+    setAuto(not db.auto)
+    drawSettings()
   elseif word == "options" or word == "settings" then settings()
   elseif word == "show" then
     closed, db.folded = false, false
     wipe(char.hidden)
     refresh()
-    if not dm then say("the box shows when you're grouped with the dungeon master. /qdm test to see it now.") end
+    if not dm then say("the box shows when you're grouped with the dungeon master. /qdm test to see it now.")
+    elseif db.quiet then say("the box is hidden while all quests match. /qdm options to change that.") end
   elseif word == "reset" then
-    db.pos = nil
+    db.pos, db.locked = nil, nil
     place()
+    drawSettings()
   else status() end
 end
 
@@ -1198,7 +1515,11 @@ function E.PLAYER_LOGIN()
   QuestDMDB, QuestDMChar = QuestDMDB or {}, QuestDMChar or {}
   db, char = QuestDMDB, QuestDMChar
   db.sound, db.trace = nil, db.trace or {}
-  if db.rate ~= FAST and db.rate ~= 300 then db.rate = RATE end   -- the choices before 1.4 were different
+  if db.auto == nil then db.auto = true end
+  if db.arrows == nil then db.arrows = true end
+  db.rate = db.rate or RATE
+  if db.rate < FAST then db.rate = FAST elseif db.rate == 300 then db.rate = 60   -- the choices were different before
+  elseif db.rate ~= FAST and db.rate ~= 60 then db.rate = RATE end
   db.npc = db.npc or {}
   for _, t in ipairs({ "took", "dropped", "hidden" }) do char[t] = char[t] or {} end
   local stamp = tonumber(QuestDM_PresetStamp) or 1
@@ -1216,6 +1537,9 @@ function E.PLAYER_LOGIN()
       soon("scan", 0.3, rescan)   -- keeps looking until it is really gone, even if the game sends no event
     end
   end)
+  readReplies()
+  clearPin()   -- left over from before a /reload
+  watchTomTom()
   build()
   SLASH_QUESTDM1 = "/qdm"
   SlashCmdList.QUESTDM = command
@@ -1226,22 +1550,44 @@ end
 function E.GROUP_ROSTER_UPDATE() soon("group", 0.5, readGroup) end
 function E.GROUP_LEFT() soon("group", 0.5, readGroup) end
 function E.UNIT_CONNECTION() refresh() end
-function E.PLAYER_REGEN_DISABLED() for _, b in ipairs(skulls) do b:Hide() end end   -- last moment they can be touched
+function E.CHAT_MSG_SYSTEM(text) shareReply(text) end
+function E.UI_INFO_MESSAGE(_, text) shareReply(text) end
 function E.PLAYER_REGEN_ENABLED()
   shareNext()
   refresh()
 end
 function E.QUEST_DETAIL()   -- a quest is being offered: remember by whom
-  local name = UnitExists("questnpc") and not UnitIsPlayer("questnpc") and nameOf("questnpc")
-  if not name then giver = nil return end
+  window = GetQuestID()
+  if not UnitExists("questnpc") then return autoAccept() end   -- a poster or an item
+  if UnitIsPlayer("questnpc") then   -- somebody's share: no arrow needed, just Accept
+    local id = GetQuestID()
+    offered[id], go[id], givers[id] = GetTime(), nil, nil
+    autoAccept()
+    return refresh()
+  end
+  local name = nameOf("questnpc")
+  if not name then return autoAccept() end
   local map = C_Map.GetBestMapForUnit("player")
   local pos = map and C_Map.GetPlayerMapPosition(map, "player")
-  local w = GetZoneText()
+  local w, x, y = GetZoneText(), nil, nil
   if pos then
-    local x, y = pos:GetXY()
+    x, y = pos:GetXY()
     w = ("%s %d, %d"):format(w, x * 100, y * 100)
   end
-  giver = { id = GetQuestID(), n = name:gsub("[:|]", ""), w = w:gsub("[:|]", "") }
+  givers[GetQuestID()] = { n = name:gsub("[:|]", ""), w = w:gsub("[:|]", ""), m = pos and map or nil, x = x, y = y }
+  autoAccept()
+end
+function E.QUEST_FINISHED() window = nil end
+function E.GOSSIP_SHOW()   -- an NPC with several things to say: open the next quest she has
+  for _, q in ipairs(C_GossipInfo.GetAvailableQuests()) do
+    if wantIt(q.questID) and once("open" .. q.questID) then return C_GossipInfo.SelectAvailableQuest(q.questID) end
+  end
+end
+function E.QUEST_GREETING()   -- the same, for NPCs with a plain quest list
+  for i = 1, GetNumAvailableQuests() do
+    local _, _, _, _, id = GetAvailableQuestInfo(i)
+    if id and wantIt(id) and once("open" .. id) then return SelectAvailableQuest(i) end
+  end
 end
 function E.ADDON_RESTRICTION_STATE_CHANGED()   -- fires around boss fights; addon messages may stop, both ways
   soon("lock", 1, function()
