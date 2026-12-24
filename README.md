@@ -11,16 +11,18 @@ Keeps your party's quests in step with one main player, the "dungeon master". Ev
 Same steps, replacing the old files. If someone in your group has a newer version, the addon tells you in chat. Your settings stay.
 
 ## Use
-- The box shows quests that don't match. It stays up while you're grouped with the dungeon master.
-- Left-click a line to share that quest, right-click to hide it.
-- When the dungeon master abandons a quest you still have, right-click that line to abandon yours too (shift + right-click hides it).
+- The box shows quests that don't match, one entry per quest, with the names of everyone it's about underneath. It stays up while you're grouped with the dungeon master.
+- Left-click a quest to share it, right-click to hide it. Click "(2 hidden)" at the top to get hidden quests back.
+- When the dungeon master abandons a quest you still have, right-click it to abandon yours too (shift + right-click hides it).
 - Class quests never show.
-- Quests the dungeon master has are accepted for you, from an NPC or a share. Hold Shift to skip one, or turn it off with the gear or `/qdm auto`.
-- Arrows: the dungeon master clicks a quest on her list. Whoever can't get it by sharing gets a waypoint to the quest giver in their own [TomTom](https://www.curseforge.com/wow/addons/tomtom), numbered if there are several. Only she can send them. Without TomTom it uses the game's map pin.
-- Gear: settings. The dungeon master picks how often quests are checked: 1s for picking up quests in town, 10s or 1 min. Everyone can turn these on or off: accepting her quests, her arrows, hiding the box when all matches, locking the box.
-- `/qdm` shows who is running it and all commands.
+- Quests the dungeon master has are accepted for you, from an NPC or a share. Hold Shift to skip one.
+- Arrows: the dungeon master clicks a quest on her list. Whoever can't get it by sharing gets a waypoint to the quest giver in their own [TomTom](https://www.curseforge.com/wow/addons/tomtom), numbered if there are several. Without TomTom it's a pin on your map.
+- Quest matrix (the four squares on the box, or `/qdm matrix`): everyone's quests side by side, grouped by quest chain. The chains come from the quest database of [Questie](https://www.curseforge.com/wow/addons/questie). Only one person in the group needs Questie, their addon sends the chains to the others.
+- Gear on the box: how often your quests are checked, the main switches and all commands. Hover over anything to see what it does.
+- Esc > Options > AddOns > Quest DM: the same and more, such as the size of the box.
+- Your settings only change your own game. Only setting, adding or removing the dungeon master changes it for the whole group.
 
 ## Safety
 - Only download it from this page.
-- The zip holds exactly three text files: `QuestDM.toc`, `Config.lua`, `QuestDM.lua`. There is no program to run. If you ever see an `.exe`, it isn't from here.
+- The zip holds exactly four text files: `QuestDM.toc`, `Config.lua`, `QuestDM.lua`, `Matrix.lua`. There is no program to run. If you ever see an `.exe`, it isn't from here.
 - It never turns in quests and never types in chat. It only accepts quests the dungeon master has, and only abandons a quest when you right-click a line saying the dungeon master dropped it.
