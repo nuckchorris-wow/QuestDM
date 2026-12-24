@@ -18,11 +18,12 @@ Same steps, replacing the old files. If someone in your group has a newer versio
 - Quests the dungeon master has are accepted for you, from an NPC or a share. Hold Shift to skip one.
 - Arrows: the dungeon master clicks a quest on her list. Whoever can't get it by sharing gets a waypoint to the quest giver in their own [TomTom](https://www.curseforge.com/wow/addons/tomtom), numbered if there are several. Without TomTom it's a pin on your map.
 - Quest journal (the four squares on the box, or `/qdm journal`): your quest chains as trees, with where you are, what's next and where they end. Class icons show where the others are. Quests for a profession stay hidden until you learn it. The chains come from the quest database of [Questie](https://www.curseforge.com/wow/addons/questie). Only one person in the group needs Questie, their addon sends the chains to the others.
-- Gear on the box: how often your quests are checked, the main switches and all commands. Hover over anything to see what it does.
-- Esc > Options > AddOns > Quest DM: the same and more, such as the size of the box.
+- Chains by zone (the second tab at the bottom of the journal, or `/qdm zones`): the big quest chains, by the zone they start in, with who gives the first quest, how far you are, and an arrow to the start. Good for deciding where to begin while you fly somewhere. You need Questie yourself for this page.
+- Gear on the box: how often your quests are checked, the main switches and the commands you use most. Hover over anything to see what it does.
+- Esc > Options > AddOns > Quest DM: everything, such as setting the dungeon master and the size of the box.
 - Your settings only change your own game. Only setting, adding or removing the dungeon master changes it for the whole group.
 
 ## Safety
 - Only download it from this page.
-- The zip holds exactly four text files: `QuestDM.toc`, `Config.lua`, `QuestDM.lua`, `Matrix.lua`. There is no program to run. If you ever see an `.exe`, it isn't from here.
+- The zip holds exactly five text files: `QuestDM.toc`, `Config.lua`, `QuestDM.lua`, `Zones.lua`, `Matrix.lua`. There is no program to run. If you ever see an `.exe`, it isn't from here.
 - It never turns in quests and never types in chat. It only accepts quests the dungeon master has, and only abandons a quest when you right-click a line saying the dungeon master dropped it.
