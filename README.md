@@ -17,7 +17,7 @@ Same steps, replacing the old files. If someone in your group has a newer versio
 - Class quests never show.
 - Quests the dungeon master has are accepted for you, from an NPC or a share. Hold Shift to skip one.
 - Arrows: the dungeon master clicks a quest on her list. Whoever can't get it by sharing gets a waypoint to the quest giver in their own [TomTom](https://www.curseforge.com/wow/addons/tomtom), numbered if there are several. Without TomTom it's a pin on your map.
-- Quest matrix (the four squares on the box, or `/qdm matrix`): everyone's quests side by side, grouped by quest chain. The chains come from the quest database of [Questie](https://www.curseforge.com/wow/addons/questie). Only one person in the group needs Questie, their addon sends the chains to the others.
+- Quest journal (the four squares on the box, or `/qdm journal`): your quest chains as trees, with where you are, what's next and where they end. Class icons show where the others are. Quests for a profession stay hidden until you learn it. The chains come from the quest database of [Questie](https://www.curseforge.com/wow/addons/questie). Only one person in the group needs Questie, their addon sends the chains to the others.
 - Gear on the box: how often your quests are checked, the main switches and all commands. Hover over anything to see what it does.
 - Esc > Options > AddOns > Quest DM: the same and more, such as the size of the box.
 - Your settings only change your own game. Only setting, adding or removing the dungeon master changes it for the whole group.
