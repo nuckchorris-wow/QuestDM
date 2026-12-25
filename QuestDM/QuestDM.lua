@@ -17,7 +17,7 @@
 
 local ns = select(2, ...)   -- shared with Matrix.lua
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.8.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.8.1", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
 local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
@@ -1777,7 +1777,7 @@ function gameOptions()
   end), "On: every quest of a chain gets its own card.\n\nOff: long stretches become one card, such as \"5 more steps\", and side quests are only counted. Click a card like that to open it.")
   api.CreateCheckbox(cat, setting("map", "Open the map with an arrow", true, function() return db.matrix.map ~= false end, function(on)
     db.matrix.map = on
-  end), "On: when you click a quest in the journal and get an arrow, the world map opens on that zone. The journal comes back when you close the map. Not in combat.\n\nOff: you only get the arrow.")
+  end), "On: when you click a quest in the journal and get an arrow, the world map opens on that zone. The journal stays open next to it. Not in combat.\n\nOff: you only get the arrow.")
   local range = api.CreateSliderOptions(.7, 1.4, .1)
   range:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(v) return math.floor(v * 100 + .5) .. "%" end)
   api.CreateSlider(cat, setting("book", "Journal size", 1, function() return db.matrix.book or 1 end, function(v)

@@ -1259,11 +1259,11 @@ local function newCard()
       unfolded[e.first] = true
       return ns.matrixRefresh(true)
     end
-    local s, said, map = tree.chain and tree.chain.mark[e.id], nil, nil
-    if not (Z.chain and Z.start(e.id, s)) then said, map = ns.click(e.id) end   -- by zone it's about where to begin: the arrow goes first
-    if not said and Z.start(e.id, s) then said, map = Z.go(e.id) end
+    local s, said, map, x = tree.chain and tree.chain.mark[e.id], nil, nil, nil
+    if not (Z.chain and Z.start(e.id, s)) then said, map, x = ns.click(e.id) end   -- by zone it's about where to begin: the arrow goes first
+    if not said and Z.start(e.id, s) then said, map, x = Z.go(e.id) end
     tell(said)
-    Z.map(map)
+    Z.map(map, x)
   end)
   return b
 end
@@ -1302,7 +1302,7 @@ local function moveTo(x, y)   -- the tree under its page. Never further than its
   W.inside:SetPoint("TOPLEFT", W.canvas, "TOPLEFT", -W.x, W.y)
 end
 
-local function size() W:SetScale(options().book or 1) end
+local function size() if not Z.beside then W:SetScale(options().book or 1) end end   -- next to the map it has its own size
 local function place()
   local pos = options().place
   W:ClearAllPoints()
@@ -1345,6 +1345,7 @@ local function build()
   W.grip:SetScript("OnDragStop", function()
     W:StopMovingOrSizing()
     W:SetUserPlaced(false)
+    if Z.beside then Z.beside = "moved" return end   -- only for as long as the map is open
     local k = W:GetScale()
     options().place = { W:GetLeft() - UIParent:GetLeft() / k, W:GetTop() - UIParent:GetTop() / k }
     place()
@@ -1810,27 +1811,55 @@ function Z.go(id)   -- an arrow of my own, for nobody else. Returns what to say,
   local s = Z.where(id)
   if not (s and s.point) then return nil end
   if not ns.pointTo(id, { n = s.name or titleOf(id), m = s.map, x = s.x / 100, y = s.y / 100 }) then return "That spot can't be marked on the map." end
-  return "Your arrow goes to " .. s.text .. ".", s.map
+  return "Your arrow goes to " .. s.text .. ".", s.map, s.x / 100
 end
 
--- Open the game's map on the zone of a new arrow. The journal would be on top of it, so it steps aside until the map closes.
--- The game doesn't let addons do this in combat.
-function Z.map(map)
+-- Open the game's map on the zone of a new arrow, with the journal next to it. Where there's no room for both the journal gets
+-- smaller, down to SMALL. It goes back to its own place and size when the map closes.
+-- The game doesn't let addons open the map in combat.
+local SMALL = .6
+function Z.aside(frame, x)   -- x = where on the map the arrow is, 0 to 1
+  if Z.beside == "moved" or not W:IsShown() then return end
+  Z.x = x or Z.x
+  local ui, k = UIParent:GetEffectiveScale(), frame:GetEffectiveScale()
+  local left, right, top, bottom = frame:GetLeft(), frame:GetRight(), frame:GetTop(), frame:GetBottom()
+  if not (left and right and top and bottom) then return end
+  left, right, top, bottom, k = left * k / ui, right * k / ui, top * k / ui, bottom * k / ui, options().book or 1
+  if not Z.beside then   -- its own place, in the units of the screen
+    local l, t = W:GetLeft(), W:GetTop()
+    if not (l and t) then return end
+    if l * k >= right or (l + WIDTH) * k <= left or t * k <= bottom or (t - HEIGHT) * k >= top then return end   -- they aren't in each other's way
+    Z.top = t * k
+  end
+  local wide = UIParent:GetWidth()
+  local small = math.min(k, math.max(SMALL, (wide - right - 10) / WIDTH))
+  local at = math.min(right + 6, wide - WIDTH * small - 4)
+  local ok, full = pcall(function() return frame:IsMaximized() end)
+  if ok and full and (Z.x or 0) > .5 then at = 4 end   -- the big map fills the screen: stay away from the arrow
+  Z.beside = true
+  W:SetScale(small)
+  W:ClearAllPoints()
+  W:SetPoint("TOPLEFT", UIParent, "TOPLEFT", at / small, (Z.top - UIParent:GetHeight()) / small)
+  W:Raise()
+end
+function Z.map(map, x)
   if not map or options().map == false then return end
   if InCombatLockdown() then return tell(W.said .. " The map can't open in combat.") end
   local show, frame = C_Map.OpenWorldMap or global("OpenWorldMap"), global("WorldMapFrame")
   if type(show) ~= "function" or not frame then return end
   if not Z.hooked then
     Z.hooked = true
+    frame:HookScript("OnSizeChanged", function()   -- the big map, or its quest list
+      if Z.mapped then C_Timer.After(0, function() if Z.mapped and frame:IsShown() then Z.aside(frame) end end) end
+    end)
     frame:HookScript("OnHide", function()
-      if not Z.away then return end
-      Z.away = nil
-      C_Timer.After(0, function()   -- a moment later, or the Esc that closed the map closes the journal too
-        if frame:IsShown() then Z.away = true return end   -- it only changed its size
-        if W:IsShown() or InCombatLockdown() then return end
-        W:Show()
-        W:Raise()
-        ns.matrixRefresh(true)
+      C_Timer.After(0, function()
+        if frame:IsShown() then return end   -- it can also close and open again to change its size
+        Z.mapped = nil
+        if not Z.beside then return end
+        Z.beside = nil
+        size()
+        place()
       end)
     end)
   end
@@ -1838,10 +1867,9 @@ function Z.map(map)
   C_Timer.After(0, function()
     local old = global("OpenWorldMap")   -- in case the game didn't let us: the older way in
     if not frame:IsShown() and old and not InCombatLockdown() then pcall(old, map) end
-    if not (frame:IsShown() and W:IsShown()) then return end
-    Z.away = true
-    untip()
-    W:Hide()
+    if not frame:IsShown() then return end
+    Z.mapped = true
+    Z.aside(frame, x)
   end)
 end
 
@@ -1978,9 +2006,9 @@ local function newBox()
   b.arrow:SetText("Arrow")
   b.arrow:SetScript("OnClick", function()
     if not b.quest then return end
-    local said, map = Z.go(b.quest)
+    local said, map, x = Z.go(b.quest)
     tell(said)
-    Z.map(map)
+    Z.map(map, x)
   end)
   b.arrow:SetScript("OnEnter", function(self)
     local s = b.quest and Z.where(b.quest)
@@ -2398,7 +2426,6 @@ end
 
 function ns.toggleMatrix(tab)   -- tab: open it on that page
   if not W then build() end
-  Z.away = nil
   if tab and (options().tab or "mine") ~= tab then
     options().tab, W.moved = tab, nil
     if W:IsShown() then return ns.matrixRefresh(true) end
