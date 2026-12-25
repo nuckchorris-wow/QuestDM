@@ -17,7 +17,7 @@
 
 local ns = select(2, ...)   -- shared with Matrix.lua
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.7.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.8.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
 local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
@@ -943,7 +943,7 @@ local function droppedByDM(e) return db.abandon and e.kind == "dropped" and char
 local needGiver, people
 local turn = 0
 local function clickRow(e, list)
-  local text
+  local text, map
   if e.kind == "note" or testing then return end
   if not db.click then return "Left-click is switched off (gear)" end
   if needGiver(e) then
@@ -951,6 +951,7 @@ local function clickRow(e, list)
     for _, x in ipairs(list) do if needGiver(x) then need[#need + 1] = x end end
     local s, g = walkTo(need, e.id), db.npc[e.id]
     text = s and "Arrow is on " .. s.no .. " " .. s.n .. (#route > 1 and " (" .. #route .. " stops)" or "") or "Get it from " .. g.n .. ", " .. g.w
+    map = s and s.m
   elseif mine[e.id] then
     local arrows = not C_QuestLog.IsPushableQuest(e.id) and sendArrow(e.id, missingIt(e.id))
     text = arrows and "Sent an arrow to " .. people(arrows) .. "."
@@ -970,7 +971,7 @@ local function clickRow(e, list)
   end
   clicked[e.key] = { text = text, till = GetTime() + 6 }
   refresh()
-  return text
+  return text, map   -- map: I got an arrow, and that's where it is
 end
 
 local function abandonToo(e)   -- same steps as the game's own Abandon button. The line goes once the quest has left my log.
@@ -1774,6 +1775,9 @@ function gameOptions()
     db.matrix.whole = on
     ns.matrixRefresh(true)
   end), "On: every quest of a chain gets its own card.\n\nOff: long stretches become one card, such as \"5 more steps\", and side quests are only counted. Click a card like that to open it.")
+  api.CreateCheckbox(cat, setting("map", "Open the map with an arrow", true, function() return db.matrix.map ~= false end, function(on)
+    db.matrix.map = on
+  end), "On: when you click a quest in the journal and get an arrow, the world map opens on that zone. The journal comes back when you close the map. Not in combat.\n\nOff: you only get the arrow.")
   local range = api.CreateSliderOptions(.7, 1.4, .1)
   range:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(v) return math.floor(v * 100 + .5) .. "%" end)
   api.CreateSlider(cat, setting("book", "Journal size", 1, function() return db.matrix.book or 1 end, function(v)

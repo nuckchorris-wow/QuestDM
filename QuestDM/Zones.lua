@@ -79,6 +79,34 @@ local function nameOf(at, area)   -- in the game's language
   return type(name) == "string" and name ~= "" and name or nil
 end
 
+-- Which continent a zone is on: from its map upwards, as the game has them. A dungeon goes by its entrance, else by the zone around it.
+-- Returns the continent's map and name, or nothing when it isn't known.
+local function landOf(at, zone)
+  local function mapOf(area)
+    local m = area and positive(at.map[area])
+    return m and not WORLD[m] and m or nil
+  end
+  local map, d = nil, at.dungeon[zone]
+  if d then
+    local door = type(d[4]) == "table" and type(d[4][1]) == "table" and positive(d[4][1][1]) or nil
+    map = mapOf(door) or mapOf(zoneOf(at, door)) or mapOf(zoneOf(at, d[3]))
+  else map = mapOf(zone) end
+  local get = (global("C_Map") or EMPTY).GetMapInfo
+  local types = (global("Enum") or EMPTY).UIMapType
+  local continent = types and types.Continent or 2
+  local info = map and call(get, map)
+  if type(info) ~= "table" or info.mapType == continent then return nil end   -- a whole continent's map says nothing about where
+  for _ = 1, 8 do   -- not for ever, should the maps go in a circle
+    local up = positive(info.parentMapID)
+    info = up and call(get, up)
+    if type(info) ~= "table" then return nil end
+    if info.mapType == continent then
+      if type(info.name) == "string" and info.name ~= "" then return up, info.name end
+      return nil
+    end
+  end
+end
+
 ---------------------------------------------------------------------------------------------------
 -- where a quest is picked up
 ---------------------------------------------------------------------------------------------------
@@ -333,6 +361,7 @@ local function find(env, pause)
     local ends = zoneOf(at, number("zoneOrSort", goal))
     for id in pairs(set) do place(id) end
     local z = zones[zone] or { id = zone, name = name, chains = {}, near = at.dungeon[zone] and nameOf(at, positive(at.dungeon[zone][3])) }
+    if not zones[zone] then z.continent, z.land = landOf(at, zone) end
     zones[zone] = z
     z.chains[#z.chains + 1] = { start = start, lead = lead, goal = goal, steps = steps, low = low or 0, high = high, ends = ends ~= zone and nameOf(at, ends) or nil,
       ids = sorted(set, function(a, b) if rank[a] ~= rank[b] then return rank[a] < rank[b] end return lower(a, b) end) }
@@ -392,3 +421,5 @@ function ns.findZones(env, done)
   end
   C_Timer.After(0, slice)
 end
+
+function ns.zoneOf(lib, area) return zoneOf(readPlaces(lib), area) end   -- the zone or dungeon a subzone is in, and whether it's a dungeon
