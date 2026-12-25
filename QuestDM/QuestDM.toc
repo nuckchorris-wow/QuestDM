@@ -1,9 +1,9 @@
 ## Interface: 16001
 ## Title: Quest DM
 ## Notes: Keeps the party's quests in step with one main player, the dungeon master. Type /qdm
-## Version: 1.8.1
+## Version: 1.9.0
 ## Category: Quests
-## OptionalDeps: TomTom, QuestieDB
+## OptionalDeps: TomTom, QuestieDB, QuestDB
 ## SavedVariables: QuestDMDB
 ## SavedVariablesPerCharacter: QuestDMChar
 
@@ -12,3 +12,4 @@ QuestDM.lua
 Zones.lua
 Pairs.lua
 Matrix.lua
+Detail.lua

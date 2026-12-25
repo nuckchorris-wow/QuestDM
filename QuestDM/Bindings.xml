@@ -1,0 +1,17 @@
+<Bindings xmlns="http://www.blizzard.com/wow/ui/">
+  <Binding name="QUESTDM_JOURNAL" category="Quest DM">
+    QuestDM_Key("journal")
+  </Binding>
+  <Binding name="QUESTDM_ZONES" category="Quest DM">
+    QuestDM_Key("zones")
+  </Binding>
+  <Binding name="QUESTDM_CHECK" category="Quest DM">
+    QuestDM_Key("check")
+  </Binding>
+  <Binding name="QUESTDM_SHOW" category="Quest DM">
+    QuestDM_Key("show")
+  </Binding>
+  <Binding name="QUESTDM_BOX" category="Quest DM">
+    QuestDM_Key("options")
+  </Binding>
+</Bindings>

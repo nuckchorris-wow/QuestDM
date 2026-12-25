@@ -1176,6 +1176,7 @@ local function classColor(m)
 end
 
 local WHERE = { { "ready", "Ready to turn in: ", .3, .95, .3 }, { "on", "On it: ", 1, .82, 0 }, { "done", "Done: ", .6, .7, .6 }, { "no", "Doesn't have it: ", .75, .75, .75 } }
+local RIGHT = "Right-click: quest text and rewards"
 local function cardTip(e, c)
   if e.done then
     GameTooltip:SetText(e.done .. " steps done", .6, .8, .6)
@@ -1211,10 +1212,11 @@ local function cardTip(e, c)
     end
     for _, l in ipairs(WHERE) do if who[l[1]] then GameTooltip:AddLine(l[2] .. names(who[l[1]], 8), l[3], l[4], l[5], true) end end
     local click = not (Z.chain and Z.start(id, s)) and ns.clickText(id)
-    if click then GameTooltip:AddLine(click, .6, .8, 1) return end
+    if click then GameTooltip:AddLine(click, .6, .8, 1) return GameTooltip:AddLine(RIGHT, .6, .8, 1) end
   end
   local where = Z.start(id, s)
   if where then GameTooltip:AddLine("Click: " .. (options().map ~= false and "map and arrow to " or "arrow to ") .. where.text, .6, .8, 1) end
+  GameTooltip:AddLine(RIGHT, .6, .8, 1)
 end
 local function tip(b)
   over = b
@@ -1235,7 +1237,7 @@ end
 local function newCard()
   local b = panel(W.inside)
   b:SetSize(CARD_W, CARD_H)
-  b:RegisterForClicks("LeftButtonUp")
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   b.icon = b:CreateTexture(nil, "ARTWORK")
   b.icon:SetSize(18, 18)
   b.icon:SetPoint("LEFT", b, "LEFT", 12, 0)
@@ -1252,9 +1254,10 @@ local function newCard()
   b.faces = {}
   b:SetScript("OnEnter", tip)
   b:SetScript("OnLeave", untip)
-  b:SetScript("OnClick", function(self)
+  b:SetScript("OnClick", function(self, button)
     local e = self.e
     if not e then return end
+    if button == "RightButton" and e.id and not e.first then return ns.detail and ns.detail(e.id) end
     if e.first then
       unfolded[e.first] = true
       return ns.matrixRefresh(true)
@@ -1272,7 +1275,7 @@ local function newBlock(i)
   local b = panel(W.left)
   b:SetPoint("TOPLEFT", W.left, "TOPLEFT", 6, -6 - (i - 1) * (BLOCK_H + 4))
   b:SetSize(LEFT_W - 12, BLOCK_H)
-  b:RegisterForClicks("LeftButtonUp")
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   b.icon = b:CreateTexture(nil, "ARTWORK")
   b.icon:SetSize(18, 18)
   b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 13, -8)
@@ -1287,8 +1290,10 @@ local function newBlock(i)
   b.count = text(b, "GameFontDisableSmall", "RIGHT")
   b.count:SetTextColor(.78, .75, .68)
   b.count:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -9, 6)
-  b:SetScript("OnClick", function(self)
-    if not self.chain then return end
+  b:SetScript("OnClick", function(self, button)
+    local c = self.chain
+    if not c then return end
+    if button == "RightButton" then local id = c.now[1] or c.goal or c.ids[1] return id and ns.detail and ns.detail(id) end
     picked, W.moved = self.chain.ids[1], nil
     ns.matrixRefresh(true)
   end)
@@ -1302,12 +1307,14 @@ local function moveTo(x, y)   -- the tree under its page. Never further than its
   W.inside:SetPoint("TOPLEFT", W.canvas, "TOPLEFT", -W.x, W.y)
 end
 
-local function size() if not Z.beside then W:SetScale(options().book or 1) end end   -- next to the map it has its own size
+local function followed() if ns.detailFollow then ns.detailFollow() end end   -- the quest window next to it
+local function size() if not Z.beside then W:SetScale(options().book or 1) followed() end end   -- next to the map it has its own size
 local function place()
   local pos = options().place
   W:ClearAllPoints()
   if type(pos) == "table" and pos[1] and pos[2] then W:SetPoint("TOPLEFT", UIParent, "TOPLEFT", pos[1], pos[2])
   else W:SetPoint("CENTER", UIParent, "CENTER", 0, 20) end
+  followed()
 end
 
 local function page(x, y, w, h)   -- a dark sheet in the game's own inset border
@@ -1335,6 +1342,7 @@ local function build()
   W:SetTitle("Quest journal")
   W:SetPortraitToAsset("Interface\\QuestFrame\\UI-QuestLog-BookIcon")
   W.CloseButton:SetScript("OnClick", function() ns.toggleMatrix() end)
+  W:HookScript("OnHide", function() if not W:IsShown() and ns.detailClose then ns.detailClose() end end)
   W.grip = CreateFrame("Frame", nil, W)
   W.grip:SetPoint("TOPLEFT", W, "TOPLEFT", 58, 0)
   W.grip:SetPoint("TOPRIGHT", W, "TOPRIGHT", -26, 0)
@@ -1841,6 +1849,7 @@ function Z.aside(frame, x)   -- x = where on the map the arrow is, 0 to 1
   W:ClearAllPoints()
   W:SetPoint("TOPLEFT", UIParent, "TOPLEFT", at / small, (Z.top - UIParent:GetHeight()) / small)
   W:Raise()
+  followed()
 end
 function Z.map(map, x)
   if not map or options().map == false then return end
@@ -1952,6 +1961,7 @@ local function boxTip(b)
     end
   end
   GameTooltip:AddLine("Click to see every step.", .6, .8, 1)
+  GameTooltip:AddLine("Right-click: quest text and rewards", .6, .8, 1)
   GameTooltip:Show()
 end
 
@@ -1962,7 +1972,7 @@ end
 
 local function newBox()
   local b = panel(W.zoneInside)
-  b:RegisterForClicks("LeftButtonUp")
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   b.icon = b:CreateTexture(nil, "ARTWORK")
   b.icon:SetSize(18, 18)
   b.icon:SetPoint("TOPLEFT", b, "TOPLEFT", 10, -12)
@@ -2021,8 +2031,14 @@ local function newBox()
   b.arrow:SetScript("OnLeave", function() GameTooltip:Hide() end)
   b:SetScript("OnEnter", boxTip)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  b:SetScript("OnClick", function(self)
+  b:SetScript("OnClick", function(self, button)
     if not self.chain then return end
+    if button == "RightButton" then   -- the quest its line is about
+      local c = self.chain
+      local _, id = where(c, chosen())
+      id = id or c.goal or c.start
+      return id and ns.detail and ns.detail(id)
+    end
     Z.begin, W.moved = self.chain.start, nil
     GameTooltip:Hide()
     draw()
@@ -2411,6 +2427,30 @@ function update()
 end
 
 function ns.matrixShown() return W ~= nil and W:IsShown() and true or false end
+function ns.journal() return W end
+
+function ns.questInfo(id)   -- what Detail.lua shows that comes from QuestieDB
+  findLib()
+  local q = { title = titleOf(id), from = npc("startedBy", id), to = npc("finishedBy", id),
+    level = lib and number("questLevel", id) or level(id), need = number("requiredLevel", id), rep = {} }
+  if not q.from then   -- a poster or the like
+    local who = get("startedBy", id)
+    local x = type(who) == "table" and type(who[2]) == "table" and who[2][1]
+    local ok, name = pcall(function() return lib.Object.name(x) end)
+    q.from = ok and type(name) == "string" and name ~= "" and name or nil
+  end
+  local t, out = get("objectivesText", id), {}
+  for _, x in ipairs(type(t) == "table" and t or { t }) do if type(x) == "string" and x ~= "" then out[#out + 1] = x end end
+  local who = global("UnitName")
+  if #out > 0 then q.objective = table.concat(out, " "):gsub("<[Nn]ame>", function() return who and who("player") or "" end) end
+  local ok, xp = pcall(function() return lib.Support.Get("QuestXP").db[id][2] end)
+  if ok and type(xp) == "number" and xp > 0 then q.xp = xp end
+  local rep = get("reputationReward", id)
+  for _, x in ipairs(type(rep) == "table" and rep or EMPTY) do
+    if type(x) == "table" and type(x[1]) == "number" and type(x[2]) == "number" then q.rep[#q.rep + 1] = x end
+  end
+  return q
+end
 
 function ns.matrixRefresh(all)   -- all: an option changed, so everything is worked out again
   if all then shape = nil if W then size() end end

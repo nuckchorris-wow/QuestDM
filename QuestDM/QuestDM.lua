@@ -1,4 +1,4 @@
--- Quest DM 1.6.5 (WoW Forever): keeps the party's quests in step with one main player, the dungeon master (DM).
+-- Quest DM (WoW Forever): keeps the party's quests in step with one main player, the dungeon master (DM).
 -- Everyone in the group runs it. The copies talk through hidden addon messages, and only while grouped.
 --   DM's screen:     quests someone in the party is on and she isn't, and quests she is on that someone is missing.
 --   Everyone else's: the same against the DM: quests she has that you don't, and quests you have that she doesn't.
@@ -13,11 +13,12 @@
 -- Changes go out the moment they happen; on top of that whole quest logs are compared every so often. Everyone picks how often for
 -- their own box. When the DM checks, everyone answers right away, whatever they picked.
 -- Every switch and command is under Options > AddOns, the main ones also in the gear on the box, explained when you hover over them. Typed: /qdm
--- The quest journal (my quest chains as trees) is in Matrix.lua.
+-- The quest journal (my quest chains as trees) is in Matrix.lua, and the quest window a right-click opens there in Detail.lua.
+-- Keys for the main actions: Bindings.xml, set under Keys on the options page.
 
 local ns = select(2, ...)   -- shared with Matrix.lua
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.8.1", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.9.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
 local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
@@ -146,7 +147,7 @@ local function send(kind, body)
   if not channel() then return end
   local at = #queue + 1
   if kind:find("[ARPHL]") then   -- quest changes, checks and the answers to them go ahead of the less urgent things still waiting
-    while at > 1 and queue[at - 1]:sub(2, 2):find("[WDVNQKGJ]") do at = at - 1 end
+    while at > 1 and queue[at - 1]:sub(2, 2):find("[WDVNQKGJTX]") do at = at - 1 end
   end
   table.insert(queue, at, PROTO .. kind .. ":" .. body)
   pump()
@@ -1558,7 +1559,7 @@ local COMMANDS = {   -- these do something once, so they have no on and off. sur
   { word = "clear", page = true, verb = "Remove", text = "Remove the DM", sure = true, tip = { "Forgets all of the dungeon master's characters, for the whole group. Nobody gets alerts until someone sets her again." } },
   { word = "who", page = true, verb = "List", text = "Who's running it", tip = { "Lists in chat who the dungeon master is, who in your group has Quest DM on, and your version." } },
   { word = "test", page = true, verb = "Show", text = "Example box", tip = { "Shows a made-up list so you can see what it looks like and put the box where you want it. Click again to close it. Nobody else sees it." } },
-  { word = "menu", text = "All options", tip = { "Opens the full options page in the game's own menu: Esc, Options, AddOns, Quest DM. It has more switches, the size of the box, and the rest of the commands: setting the dungeon master, who's running it, the example box and moving the box back." } },
+  { word = "menu", text = "All options", tip = { "Opens the full options page in the game's own menu: Esc, Options, AddOns, Quest DM. It has more switches, the size of the box, your keys, setting the dungeon master, who's running it, the example box and moving the box back." } },
   { word = "reset", page = true, verb = "Reset", text = "Reset box position", tip = { "Puts the box back on the left side of your screen and lets you drag it again." } },
 }
 local TIMERS = {
@@ -1630,8 +1631,8 @@ local function setRate(n)
   foot()
   if ns.pageChanged then ns.pageChanged("rate") end
 end
-local function setAll(on, page)   -- page: also the switches that are only in the game's options
-  for _, o in ipairs(TOGGLES) do if (page or not o.page) and not (o.others and dm == me) then switch(o, on) end end
+local function setAll(on)   -- the switches in the gear
+  for _, o in ipairs(TOGGLES) do if not o.page and not (o.others and dm == me) then switch(o, on) end end
 end
 
 local function buildGear()
@@ -1724,6 +1725,12 @@ local function setStep(o, to)   -- one of STEPS
   refresh()
 end
 
+-- The keys (Bindings.xml): action, what the key list calls it, and the typed command it does
+local KEYS = { { "QUESTDM_JOURNAL", "Quest journal", "journal" }, { "QUESTDM_ZONES", "Chains by zone", "zones" }, { "QUESTDM_CHECK", "Check now", "check" },
+  { "QUESTDM_SHOW", "Show hidden quests", "show" }, { "QUESTDM_BOX", "Quest DM options", "options" } }
+for _, k in ipairs(KEYS) do _G["BINDING_NAME_" .. k[1]] = k[2] end
+function QuestDM_Key(word) command(word) end   -- what a key press calls
+
 -- Esc > Options > AddOns > Quest DM: the game's own checkboxes, sliders and buttons, so it looks and works like any other page there
 -- (search and the Defaults button too). Built from a list; the game draws it.
 function gameOptions()
@@ -1751,6 +1758,21 @@ function gameOptions()
     return list:GetData()
   end, function() return "How often your quests are compared with the dungeon master's.\n\n" .. select(2, rateTip(RATE)) end)
 
+  StaticPopupDialogs.QUESTDM_SURE = { text = "%s", button1 = YES, button2 = NO, timeout = 0, whileDead = true, hideOnEscape = true,
+    OnAccept = function(_, word) command(word) end }
+  local function press(word)   -- a button for something that exists nowhere else
+    for _, o in ipairs(COMMANDS) do
+      if o.word == word then
+        push(o.text, o.verb, function()
+          if not o.sure then return command(o.word) end
+          StaticPopup_Show("QUESTDM_SURE", "Quest DM\n\n" .. o.text .. "? This changes it for the whole group.", nil, o.word)
+        end, lines(o.tip, "Typed: /qdm " .. o.word))
+      end
+    end
+  end
+  header("Dungeon master")
+  press("set") press("alt") press("clear") press("who")
+
   local parent
   for _, sect in ipairs(SECTIONS) do
     header(sect[2])
@@ -1768,6 +1790,7 @@ function gameOptions()
         range:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(v) return o.percent and math.floor(v * 100 + .5) .. "%" or tostring(math.floor(v + .5)) end)
         api.CreateSlider(cat, setting(o.word, o.text, o.normal, function() return db[o.key] end, function(v) setStep(o, v) end), range, o.tip)
       end
+      press("test") press("reset")
     end
   end
   header("Quest journal")
@@ -1786,18 +1809,16 @@ function gameOptions()
     db.matrix.book = k
     ns.matrixRefresh(true)
   end), range, "Makes the whole journal bigger or smaller, the text too.")
-  header("All switches")
-  push("Turn every switch on", "All on", function() setAll(true, true) end, "Turns on every checkbox above this line, except \"Show every step\". That's how Quest DM comes.")
-  push("Turn every switch off", "All off", function() setAll(false, true) end, "Nothing is accepted, shared, pointed at or abandoned for you, and no quests show on the box. Others can still ask you to share a quest.")
-  header("Commands")
-  StaticPopupDialogs.QUESTDM_SURE = { text = "%s", button1 = YES, button2 = NO, timeout = 0, whileDead = true, hideOnEscape = true,
-    OnAccept = function(_, word) command(word) end }
-  for _, o in ipairs(COMMANDS) do
-    if o.verb then
-      push(o.text, o.verb, function()
-        if not o.sure then return command(o.word) end
-        StaticPopup_Show("QUESTDM_SURE", "Quest DM\n\n" .. o.text .. "? This changes it for the whole group.", nil, o.word)
-      end, lines(o.tip, "Typed: /qdm " .. o.word))
+  header("Keys")   -- real key rows, as in the game's own key list
+  local keys, row = rawget(_G, "C_KeyBindings"), rawget(_G, "CreateKeybindingEntryInitializer")
+  for _, action in ipairs(KEYS) do
+    local ok, index = pcall(function() return keys.GetBindingIndex(action[1]) end)
+    if ok and index and row then
+      local made, init = pcall(row, index, true)
+      if made and init then
+        pcall(function() init:AddSearchTags(action[2]) end)
+        layout:AddInitializer(init)
+      end
     end
   end
   api.RegisterAddOnCategory(cat)
@@ -2030,6 +2051,7 @@ function ns.clickText(id)
   return mine[id] and "Click: share it with the party" or "Click: ask " .. (#e.who > 1 and "one of them" or people(e.who)) .. " to share it"
 end
 ns.title, ns.soon = titleOf, soon
+ns.on, ns.send = on, send   -- Detail.lua asks the group for quest texts
 function ns.classOnly(id) return classOnly[id] or false end
 end
 
@@ -2191,7 +2213,7 @@ function E.PLAYER_LOGIN()
   if db.auto == nil then db.auto = true end
   db.matrix = db.matrix or {}
   if db.version ~= VERSION then db.version, db.matrix.learned = VERSION, nil end   -- chains others sent: start fresh, in case some were wrong
-  ns.settings = db.matrix
+  ns.settings, ns.db = db.matrix, db
   for _, o in ipairs(STEPS) do db[o.key] = db[o.key] or o.normal end
   for _, k in ipairs({ "arrows", "click", "abandon", "fromNPC", "fromShare", "lack", "extra", "notes", "glow", "reopen", "count", "raid", "news" }) do if db[k] == nil then db[k] = true end end
   db.rate = db.rate or RATE
@@ -2235,6 +2257,7 @@ function E.PLAYER_REGEN_ENABLED()
   refresh()
 end
 function E.QUEST_DETAIL()   -- a quest is being offered: remember by whom
+  if ns.learnOffered then ns.learnOffered() end   -- and its text, before anything accepts it
   window = GetQuestID()
   if not UnitExists("questnpc") then return autoAccept() end   -- a poster or an item
   if UnitIsPlayer("questnpc") then   -- somebody's share: no arrow needed, just Accept
