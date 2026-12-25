@@ -20,12 +20,14 @@ Same steps, replacing the old files. If someone in your group has a newer versio
 - Quest journal (the four squares on the box, or `/qdm journal`): your quest chains as trees, with where you are, what's next and where they end. Class icons show where the others are. Quests for a profession stay hidden until you learn it. The chains come from the quest database of [Questie](https://www.curseforge.com/wow/addons/questie). Only one person in the group needs Questie, their addon sends the chains to the others.
 - Chains by zone (the second tab at the bottom of the journal, or `/qdm zones`): the big quest chains, by continent and the zone they start in, with who gives the first quest, how far you are, and an arrow to the start. "Read more" on a chain opens the details. Good for deciding where to begin while you fly somewhere. You need Questie yourself for this page.
 - Click a quest in the journal that you don't have yet: you get your own arrow to where it starts, and the world map opens on that zone. The journal stays open next to the map. You can switch the map off in the options.
+- Right-click a step in the journal (or a chain on the left, or on the zone page): the quest as its quest giver shows it, with the text, objective, items with their tooltips, money, XP and reputation. The game only has a quest's text for people who have the quest or are offered it, so it fills in once you, or someone in your group with Quest DM, has seen it. With the addon [LibQuestDB](https://www.curseforge.com/wow/addons/questdb) installed, most of them show right away.
 - An orange x2 on a quest: another quest wants the same mobs, so do them together. Hover over it to see which one. Needs Questie on your own PC.
 - Gear on the box: how often your quests are checked, the main switches and the commands you use most. Hover over anything to see what it does.
 - Esc > Options > AddOns > Quest DM: everything, such as setting the dungeon master and the size of the box.
+- Keys (on that options page, under Keys): set your own for the journal, chains by zone, check now, show hidden quests and the Quest DM options. None are set to begin with.
 - Your settings only change your own game. Only setting, adding or removing the dungeon master changes it for the whole group.
 
 ## Safety
 - Only download it from this page.
-- The zip holds exactly six text files: `QuestDM.toc`, `Config.lua`, `QuestDM.lua`, `Zones.lua`, `Pairs.lua`, `Matrix.lua`. There is no program to run. If you ever see an `.exe`, it isn't from here.
+- The zip holds exactly eight files, all plain text: `QuestDM.toc`, `Config.lua`, `QuestDM.lua`, `Zones.lua`, `Pairs.lua`, `Matrix.lua`, `Detail.lua`, `Bindings.xml`. There is no program to run. If you ever see an `.exe`, it isn't from here.
 - It never turns in quests and never types in chat. It only accepts quests the dungeon master has, and only abandons a quest when you right-click a line saying the dungeon master dropped it.
