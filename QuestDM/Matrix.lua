@@ -4,7 +4,9 @@
 -- needs that: their copy sends the links the others are missing. None of its data is in this file.
 -- Only shows things: a click does what a left-click on the box does. Class quests never show, and quests for a profession only
 -- once I've learned it (or someone here is on one).
--- The tabs at the bottom switch between that page and the big chains by zone, to see where to start. Zones.lua works those out.
+-- The tabs at the bottom switch between that page, the big chains by zone (to see where to start, with the dungeons apart) and the
+-- class quests of every class. Zones.lua works those out.
+-- A right-click leads to the last level, one quest (Detail.lua draws its page); the two arrows at the top go one level out or in.
 -- An orange "x2" on a quest: another one wants the same mobs, so do them together. Pairs.lua works those out.
 local ns = select(2, ...)   -- filled by QuestDM.lua
 
@@ -20,6 +22,8 @@ local over                            -- the card under the mouse
 local people, columns = {}, {}        -- everyone in the group; the ones with a column
 local home = {}                       -- [questID] = the chain it's shown in
 local quests = {}                     -- every quest in anyone's log
+local Z = { made = {}, spots = {}, wide = {}, first = 0, view = { mine = { deep = 2 }, zones = { deep = 1 }, class = { deep = 1 } } }   -- the pages with the chains by zone and the class quests, see further down
+-- Z.real = the index, while the class page is drawn with the class quests' own links in its place
 local update, shape
 
 local EMPTY = {}
@@ -197,6 +201,16 @@ local function read()
     percent = math.floor(100 * i / math.max(1, #ids))
     if i < #ids then C_Timer.After(0, slice)
     else
+      -- The class page wants them as they were: their own links and classes are kept apart first.
+      local own = { before = {}, after = {}, mask = {}, only = {}, gone = {}, races = new.races, level = new.level, skill = new.skill,
+        zone = {}, count = {}, none = {}, class = {} }
+      local function copy(t) if not t then return nil end local c = {} for k, v in pairs(t) do c[k] = v end return c end
+      for _, id in ipairs(classes) do
+        own.mask[id] = number("requiredClasses", id)
+        own.before[id], own.after[id] = copy(new.before[id]), copy(new.after[id])
+        own.only[id], own.gone[id] = copy(new.only[id]), copy(new.gone[id])
+      end
+      new.own = own
       -- Class quests are taken out. What stands before one comes before what stands after it, so no chain falls apart.
       for _, id in ipairs(classes) do
         for a, x in pairs(new.before[id] or EMPTY) do
@@ -516,7 +530,13 @@ end
 -- on, ready, done, no, skip = took another way, so it isn't missing, cant = wrong race, nil = not known yet
 local states, sure = {}, {}   -- per player; sure = done, because they're on a quest that needs it
 
-local function taken(m, id) return taking(ns.state(m.key, id)) end
+-- The addon keeps class quests out of my log, so for the class page the game is asked whether I'm on one.
+function Z.status(m, id)
+  local log = Z.real and m.me and global("C_QuestLog")
+  if log and log.IsOnQuest(id) then return (log.IsComplete(id) or log.ReadyForTurnIn(id)) and "ready" or "on" end
+  return ns.state(m.key, id)
+end
+local function taken(m, id) return taking(Z.status(m, id)) end
 
 local function covered(m, id)   -- they don't have it and never did: is that fine?
   local memo, c = m.skips, home[id]
@@ -548,7 +568,7 @@ end
 local function state(m, id)
   local t = states[m.key]
   if t[id] == nil then
-    local s = ns.state(m.key, id)
+    local s = Z.status(m, id)
     if taking(s) then t[id] = s
     elseif not can(m, id) then t[id] = "cant"
     elseif s == "no" then t[id] = covered(m, id) and "skip" or "no"
@@ -612,7 +632,6 @@ local function zoneOf(id)
 end
 
 local chains, alone, unknown = {}, {}, {}
-local Z = { made = {}, spots = {}, wide = {}, first = 0 }   -- the page with the chains by zone, see further down
 local P = { list = {} }   -- quests that want the same mobs as another one
 
 local asked, pestered = {}, {}
@@ -702,12 +721,30 @@ end
 local function me() for _, m in ipairs(people) do if m.me then return m end end end
 local BUSY = { ready = 1, on = 2, open = 3 }
 
+-- A class quest can need a quest that isn't in its box: the first one of those I still have to do
+function Z.missing(m, c, id)
+  local one, met
+  for x, why in pairs(index.before[id] or EMPTY) do
+    if why ~= "soft" and why ~= "order" and can(m, x) then
+      local s = not c.has[x] and Z.status(m, x)
+      if why == "any" then
+        if c.has[x] or s == "done" then met = true elseif not one or earlier(x, one) then one = x end
+      elseif not c.has[x] and s ~= "done" and not ((why == "with" or why == "start") and taking(s)) then return x end
+    end
+  end
+  return not met and one or nil
+end
+
 local function look(c)   -- c.mark[id] = one of the words above, c.now = what I can do now
   local m = me()
-  c.mark, c.now = {}, {}
+  c.mark, c.now, c.need = {}, {}, nil
   for _, id in ipairs(c.list) do
-    local s = m and state(m, id) or "no"
+    local s = c.other and "later" or m and state(m, id) or "no"   -- another class: there's no progress of mine to show
     if s == "no" then s = open(m or EMPTY, c, id) and "open" or "later" end
+    if s == "open" and c.class and m then
+      local need = Z.missing(m, c, id)
+      if need then s = "later" if id == c.first then c.need = need end end
+    end
     c.mark[id] = s
     if BUSY[s] then c.now[#c.now + 1] = id end
   end
@@ -965,6 +1002,11 @@ local function under(c, id)   -- the small line on a card
   return (lvl or "Later") .. (who and ", from " .. who or "")
 end
 local function now(c)   -- the line at the top of the page
+  if c.other then
+    local who = npc("startedBy", c.first)
+    return "Starts with |cffffd100" .. titleOf(c.first) .. "|r" .. (who and ", from " .. who or "") .. "."
+  end
+  if c.need then return "First do |cffffd100" .. titleOf(c.need) .. "|r." end
   local t = {}
   for i = 1, math.min(2, #c.now) do
     local id = c.now[i]
@@ -1204,7 +1246,7 @@ local function cardTip(e, c)
   local twins = c.twins and c.twins[id]
   if twins then GameTooltip:AddLine("There are " .. twins .. " versions of this quest. You can only do one of them.", .7, .7, .7, true) end
   P.tips(id)
-  if #people > 1 then
+  if #people > 1 and not c.class then
     local who = {}
     for _, m in ipairs(people) do
       local x = state(m, id)
@@ -1257,13 +1299,14 @@ local function newCard()
   b:SetScript("OnClick", function(self, button)
     local e = self.e
     if not e then return end
-    if button == "RightButton" and e.id and not e.first then return ns.detail and ns.detail(e.id) end
+    local class = tree.chain and tree.chain.class   -- class quests: the group is never asked about them
+    if button == "RightButton" and e.id and not e.first then return Z.read(e.id) end
     if e.first then
       unfolded[e.first] = true
       return ns.matrixRefresh(true)
     end
     local s, said, map, x = tree.chain and tree.chain.mark[e.id], nil, nil, nil
-    if not (Z.chain and Z.start(e.id, s)) then said, map, x = ns.click(e.id) end   -- by zone it's about where to begin: the arrow goes first
+    if not (class or Z.chain and Z.start(e.id, s)) then said, map, x = ns.click(e.id) end   -- by zone it's about where to begin: the arrow goes first
     if not said and Z.start(e.id, s) then said, map, x = Z.go(e.id) end
     tell(said)
     Z.map(map, x)
@@ -1293,8 +1336,13 @@ local function newBlock(i)
   b:SetScript("OnClick", function(self, button)
     local c = self.chain
     if not c then return end
-    if button == "RightButton" then local id = c.now[1] or c.goal or c.ids[1] return id and ns.detail and ns.detail(id) end
-    picked, W.moved = self.chain.ids[1], nil
+    picked, W.moved = c.ids[1], nil
+    if button == "RightButton" then
+      local id = c.now[1] or c.goal or c.ids[1]
+      return id and Z.read(id)
+    end
+    Z.view.mine.deep = 2
+    untip()
     ns.matrixRefresh(true)
   end)
   return b
@@ -1307,14 +1355,12 @@ local function moveTo(x, y)   -- the tree under its page. Never further than its
   W.inside:SetPoint("TOPLEFT", W.canvas, "TOPLEFT", -W.x, W.y)
 end
 
-local function followed() if ns.detailFollow then ns.detailFollow() end end   -- the quest window next to it
-local function size() if not Z.beside then W:SetScale(options().book or 1) followed() end end   -- next to the map it has its own size
+local function size() if not Z.beside then W:SetScale(options().book or 1) end end   -- next to the map it has its own size
 local function place()
   local pos = options().place
   W:ClearAllPoints()
   if type(pos) == "table" and pos[1] and pos[2] then W:SetPoint("TOPLEFT", UIParent, "TOPLEFT", pos[1], pos[2])
   else W:SetPoint("CENTER", UIParent, "CENTER", 0, 20) end
-  followed()
 end
 
 local function page(x, y, w, h)   -- a dark sheet in the game's own inset border
@@ -1360,12 +1406,14 @@ local function build()
   end)
   local h = HEIGHT - TOP - BOTTOM
   W.count = text(W, "GameFontNormal")
-  W.count:SetPoint("TOPLEFT", W, "TOPLEFT", 66, -36)
+  W.count:SetPoint("TOPLEFT", W, "TOPLEFT", 126, -36)   -- right of the two arrows
   W.party = {}
   W.left = page(8, TOP, LEFT_W, h)
   W.left:EnableMouseWheel(true)
   W.left:SetScript("OnMouseWheel", function(_, delta)
-    if options().tab == "zones" then Z.first = Z.first - delta * 2 else first = first - delta end
+    local tab = options().tab
+    if tab == "class" then return end   -- all nine are there
+    if tab == "zones" then Z.first = Z.first - delta * 2 else first = first - delta end
     draw()
   end)
   W.blocks = {}
@@ -1392,6 +1440,7 @@ local function build()
   rule:SetPoint("TOPRIGHT", W.right, "TOPRIGHT", -12, -HEAD_H - 4)
   rule:SetHeight(4)
   skin(rule, .75, .58, .25)
+  W.rule = rule
   W.canvas = CreateFrame("Frame", nil, W.right)
   W.canvas:SetPoint("TOPLEFT", W.right, "TOPLEFT", 4, -HEAD_H - 6)
   W.canvas:SetSize(WIDTH - LEFT_W - 28, h - HEAD_H - 10)
@@ -1675,18 +1724,19 @@ local function head(c)   -- the top of the page for a chain
   W.now:SetText(not c.rest and now(c) .. (early > Z.level() and " You can from level " .. early .. "." or "") or #alone > 0 and "These don't lead to other quests, as far as Questie knows." or "Nobody here knows if these lead to other quests.")
   if c.goal then
     local s = c.mark[c.goal]
-    W.goal:SetText("End goal: " .. titleOf(c.goal) .. (s == "done" and ", done" or c.togo > 0 and (c.togo == 1 and ", 1 step away" or ", " .. c.togo .. " steps away") or ", you're there") .. (c.more and " (the chain may be longer)" or ""))
+    W.goal:SetText("End goal: " .. titleOf(c.goal) .. (c.other and "" or s == "done" and ", done" or c.togo > 0 and (c.togo == 1 and ", 1 step away" or ", " .. c.togo .. " steps away") or ", you're there") .. (c.more and " (the chain may be longer)" or ""))
   end
 end
 local function foot()
+  local deep = (Z.view[options().tab] or Z.view.mine).deep
   for _, l in ipairs(W.legend) do
-    local on = #people > 1 and not W.said
+    local on = #people > 1 and not W.said and (deep == 1 or deep == 2)
     l[1]:SetShown(on)
     l[2]:SetShown(on)
   end
   local twice = false
   for _, e in ipairs(tree.cards) do twice = twice or e.id and #P.of(e.id) > 0 end
-  twice = twice and not W.said
+  twice = twice and not W.said and deep == 2
   W.twice:SetShown(twice)
   W.twice.says:SetShown(twice)
   W.note:SetText(W.said or "")
@@ -1701,8 +1751,13 @@ end
 do
 local ROW_H, MOST_ROWS = 32, 14            -- zones on the left, under the buttons for the continents
 local BOX_W, BOX_H, BOX_GAP = 316, 42, 7    -- chains on the right, two next to each other. "Read more" makes one taller
+Z.K = { H = 46, ONLY = 13 }               -- the class page: a class on the left, the line under a box only some races can do
 local TABS = { { "mine", "My chains", "The chains of the quests you and your group are on." },
-  { "zones", "Chains by zone", "The big quest chains, by the zone they start in. Look up where you're going to see where to begin." } }
+  { "zones", "Chains by zone", "The big quest chains, by the zone they start in. Look up where you're going to see where to begin." },
+  { "class", "Class quests", "The quests of every class, one class at a time. Yours show how far you are." } }
+Z.K.NAME = { WARRIOR = "Warrior", PALADIN = "Paladin", HUNTER = "Hunter", ROGUE = "Rogue", PRIEST = "Priest", SHAMAN = "Shaman",
+  MAGE = "Mage", WARLOCK = "Warlock", DRUID = "Druid" }   -- if the game doesn't say
+Z.K.BITS = { [2 ^ 32] = 95, [2 ^ 33] = 96 }   -- the two Skyborne
 local env = { get = get, number = number, title = titleOf, fits = fits }
 
 function Z.here() local f = global("GetRealZoneText") return f and f() or "" end
@@ -1726,22 +1781,31 @@ local function find()   -- worked out again only when the data, the races in the
   for _, p in ipairs(sorted(learned)) do key[#key + 1] = p end
   key = table.concat(key, ",")
   if Z.index == index and Z.key == key then return end
-  Z.index, Z.key, Z.list, Z.made, Z.spots = index, key, nil, {}, {}
+  Z.index, Z.key, Z.list, Z.dungeons, Z.made, Z.spots = index, key, nil, nil, {}, {}
   env.index, env.lib = index, lib
   local run = {}
   Z.run = run
-  ns.findZones(env, function(list)
+  ns.findZones(env, function(list, dungeons)
     if Z.run ~= run then return end   -- things changed in the meantime: another one is on its way
-    Z.list = list
+    Z.list, Z.dungeons = list, dungeons
     ns.matrixRefresh(true)
   end)
 end
 
-local function chosen() for _, z in ipairs(Z.list or EMPTY) do if z.id == Z.zone then return z end end end
-local function guess(land)   -- the zone I'm in, or else one for my level. land: only on that continent
+local function chosen()   -- what's picked on the left: a zone, a dungeon or a class
+  if options().tab == "class" then
+    for _, z in ipairs(Z.classes or EMPTY) do if z.id == Z.class then return z end end
+    return nil
+  end
+  for _, list in ipairs({ Z.list or EMPTY, Z.dungeons or EMPTY }) do
+    for _, z in ipairs(list) do if z.id == Z.zone then return z end end
+  end
+end
+local function guess(land)   -- the zone or dungeon I'm in, or else one for my level. land: only there
   local best, far
-  for _, z in ipairs(Z.list) do
-    if not land or (z.continent or 0) == land then
+  if not land then for _, z in ipairs(Z.dungeons or EMPTY) do if z.name == Z.here() then return z.id end end end
+  for _, z in ipairs(land == "dungeons" and Z.dungeons or Z.list) do
+    if not land or land == "dungeons" or (z.continent or 0) == land then
       if z.name == Z.here() then return z.id end
       for _, e in ipairs(z.chains) do
         local d = math.abs(e.low - Z.level())
@@ -1758,11 +1822,14 @@ local function lands()   -- the continents there are zones for. 0 = the game doe
     if not had[id] then had[id] = true t[#t + 1] = { id = id, name = z.land or "Other" } end
   end
   table.sort(t, function(a, b) if (a.id == 0) ~= (b.id == 0) then return b.id == 0 end return a.id < b.id end)
+  if Z.dungeons and Z.dungeons[1] then t[#t + 1] = { id = "dungeons", name = "Dungeons" } end   -- always the last one
   return t
 end
 
 function Z.open()   -- the journal opens: if I'm somewhere else than last time, show me that zone
-  if Z.at ~= Z.here() then Z.at, Z.zone, Z.begin, Z.seen = Z.here(), nil, nil, nil end
+  if Z.at == Z.here() then return end   -- the same place: what was open still is
+  Z.at, Z.zone, Z.land, Z.seen, Z.class = Z.here(), nil, nil, nil, nil   -- the class page opens on mine
+  Z.view.zones, Z.view.class = { deep = 1 }, { deep = 1 }
 end
 
 local function chain(e)   -- an entry of Zones.lua as a chain, the way the first page has them
@@ -1776,12 +1843,46 @@ local function chain(e)   -- an entry of Zones.lua as a chain, the way the first
   return c
 end
 
+function Z.K.find()   -- worked out again only when the data or my professions change
+  if not learned then readSkills() end
+  local key = table.concat(sorted(learned), ",")
+  if Z.cindex == index and Z.ckey == key then return end
+  Z.cindex, Z.ckey, Z.classes, Z.spots = index, key, nil, {}
+  env.index, env.lib, env.trade = index, lib, trade
+  local run = {}
+  Z.crun = run
+  ns.findClasses(env, function(list)
+    if Z.crun ~= run then return end
+    for _, z in ipairs(list) do
+      local info = global("C_CreatureInfo")
+      local ok, x = pcall(function() return info.GetClassInfo(z.number) end)
+      z.name = ok and type(x) == "table" and type(x.className) == "string" and x.className ~= "" and x.className or Z.K.NAME[z.id]
+    end
+    Z.classes = list
+    ns.matrixRefresh(true)
+  end)
+end
+
+function Z.K.mine() local m = me() return m and m.class end
+
 function Z.look()   -- the group or the page changed: which zone is it, and which quests is it about
-  Z.ids = nil
-  if options().tab ~= "zones" or not (lib and index) or reading then return end
+  Z.ids, Z.own = nil, nil
+  local tab = options().tab
+  if (tab ~= "zones" and tab ~= "class") or not (lib and index) or reading then return end
+  if tab == "class" then
+    Z.K.find()
+    if not Z.classes then return end
+    if not chosen() then Z.class = Z.K.NAME[Z.K.mine() or ""] and Z.K.mine() or "WARRIOR" end
+    local z = chosen()
+    if z and z.id == Z.K.mine() then   -- my own progress, to see when it changes. Nobody is asked about these
+      Z.own = {}
+      for _, e in ipairs(z.chains) do for _, id in ipairs(e.ids) do Z.own[#Z.own + 1] = id end end
+    end
+    return
+  end
   find()
   if not Z.list then return end
-  if not chosen() then Z.zone, Z.begin = guess(), nil end
+  if not chosen() then Z.zone = guess(Z.view.zones.deep == 0 and Z.land or nil) end
   local z = chosen()
   if not z then return end
   Z.ids = {}
@@ -1795,7 +1896,7 @@ function Z.look()   -- the group or the page changed: which zone is it, and whic
 end
 
 function Z.where(id)   -- where a quest is picked up, in words, and whether an arrow can go there
-  if env.index ~= index then env.index, env.lib, Z.spots = index, lib, {} end
+  if env.index ~= (Z.real or index) then env.index, env.lib, Z.spots = Z.real or index, lib, {} end
   if Z.spots[id] == nil then
     local s = lib and ns.questSpot(env, id)
     if s then
@@ -1849,7 +1950,6 @@ function Z.aside(frame, x)   -- x = where on the map the arrow is, 0 to 1
   W:ClearAllPoints()
   W:SetPoint("TOPLEFT", UIParent, "TOPLEFT", at / small, (Z.top - UIParent:GetHeight()) / small)
   W:Raise()
-  followed()
 end
 function Z.map(map, x)
   if not map or options().map == false then return end
@@ -1889,6 +1989,14 @@ end
 
 -- What to say about a chain: how, quest, line, level. how = ready, on, open, wait (not my level yet), done, race (not for mine) or stuck.
 local function where(c, z)
+  if c.other or c.need then   -- another class: just where it starts. Or a quest has to be done before
+    local spot = Z.where(c.first)
+    local text = "Start: " .. (spot and spot.text or titleOf(c.first))
+    local far = spot and spot.zone and areaName(spot.zone)
+    if far then text = text .. ", " .. far end
+    if c.need then return "first", c.first, "First: " .. titleOf(c.need) .. ". " .. text end
+    return "other", c.first, text
+  end
   local id = c.now[1]
   local s = id and c.mark[id]
   if s == "open" and c.mark[c.first] == "open" then id = c.first end
@@ -1919,6 +2027,11 @@ local function ending(c)
 end
 
 local function before(c, z, id)   -- a quest from somewhere else that leads here
+  if c.pre and id == c.first then   -- a class quest that needs another one
+    local s, t = Z.where(c.pre[1]), {}
+    for i = 1, math.min(#c.pre, 3) do t[i] = titleOf(c.pre[i]) end
+    return "Before that: " .. table.concat(t, c.pre.any and " or " or " and ") .. (s and #c.pre == 1 and ", from " .. s.text .. (s.zone and areaName(s.zone) and " in " .. areaName(s.zone) or "") or "") .. "."
+  end
   local lead = c.entry.lead
   if not lead or id ~= c.first or ns.state(me().key, lead) ~= "no" then return nil end
   local s = Z.where(lead)
@@ -1941,14 +2054,15 @@ local function boxTip(b)
   local how, id, line, need = where(c, z)
   GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
   GameTooltip:SetText(titleOf(c.start), 1, .82, 0)
-  GameTooltip:AddLine((e.low > 0 and levels(e.low, e.high) .. ", " or "") .. e.steps .. " steps" .. (#c.list > e.steps and ", " .. #c.list .. " quests with the side quests" or ""), .7, .7, .7)
+  GameTooltip:AddLine((e.low > 0 and levels(e.low, e.high) .. ", " or "") .. (e.steps == 1 and "1 step" or e.steps .. " steps") .. (#c.list > e.steps and ", " .. #c.list .. " quests with the side quests" or ""), .7, .7, .7)
   if line then GameTooltip:AddLine(line, 1, 1, 1, true) end
+  if c.only then GameTooltip:AddLine(c.only, .9, .8, .6, true) end
   if how == "wait" then GameTooltip:AddLine("You can pick it up from level " .. need .. ".", .95, .4, .3, true) end
   local lead = before(c, z, id)
   if lead then GameTooltip:AddLine(lead, .7, .7, .7, true) end
   if ending(c) ~= "" then GameTooltip:AddLine(ending(c), .93, .78, 1, true) end
   if id then P.tips(id) end
-  if #people > 1 then
+  if #people > 1 and not c.class then
     for _, m in ipairs(columns) do
       if m.known then
         local n, unsure, on = 0, false, nil
@@ -1981,6 +2095,10 @@ local function newBox()
   b.info = text(b)
   b.info:SetPoint("TOPLEFT", b, "TOPLEFT", 34, -24)
   b.info:SetWidth(BOX_W - 106)
+  b.only = text(b)
+  b.only:SetPoint("TOPLEFT", b, "TOPLEFT", 34, -37)
+  b.only:SetWidth(BOX_W - 44)
+  b.only:SetTextColor(.9, .8, .6)
   b.long = {}   -- what "Read more" shows: whole sentences, one under the other
   for k, f in ipairs({ { "sub", .92, .9, .85 }, { "task", .78, .76, .7 }, { "ends", .88, .72, .97 }, { "note", .7, .7, .7 } }) do
     local t = text(b)
@@ -2037,9 +2155,11 @@ local function newBox()
       local c = self.chain
       local _, id = where(c, chosen())
       id = id or c.goal or c.start
-      return id and ns.detail and ns.detail(id)
+      Z.view[options().tab].begin = c.start
+      return id and Z.read(id)
     end
-    Z.begin, W.moved = self.chain.start, nil
+    local v = Z.view[options().tab]
+    v.begin, v.deep, W.moved = self.chain.start, 2, nil
     GameTooltip:Hide()
     draw()
   end)
@@ -2062,10 +2182,59 @@ local function newRow(i)
   b.count:SetPoint("TOPRIGHT", b, "TOPRIGHT", -9, -17)
   b:SetScript("OnClick", function(self)
     if not self.zone then return end
-    Z.zone, Z.begin, Z.y, W.moved = self.zone, nil, 0, nil
+    Z.zone, Z.view.zones.deep, Z.y, W.moved = self.zone, 1, 0, nil
     ns.matrixRefresh(true)   -- the others are asked about this zone
   end)
   return b
+end
+
+function Z.K.row(i)
+  local b = panel(W.left)
+  b:SetPoint("TOPLEFT", W.left, "TOPLEFT", 6, -6 - (i - 1) * (Z.K.H + 4))
+  b:SetSize(LEFT_W - 12, Z.K.H)
+  b:RegisterForClicks("LeftButtonUp")
+  b.icon = b:CreateTexture(nil, "ARTWORK")
+  b.icon:SetSize(30, 30)
+  b.icon:SetPoint("LEFT", b, "LEFT", 9, 0)
+  b.title = text(b, "GameFontNormal")
+  b.title:SetPoint("TOPLEFT", b, "TOPLEFT", 47, -9)
+  b.you = text(b, "GameFontHighlightSmall", "RIGHT")
+  b.you:SetPoint("TOPRIGHT", b, "TOPRIGHT", -9, -10)
+  b.sub = text(b)
+  b.sub:SetPoint("TOPLEFT", b, "TOPLEFT", 47, -26)
+  b.sub:SetTextColor(.7, .68, .62)
+  b.count = text(b, "GameFontDisableSmall", "RIGHT")
+  b.count:SetTextColor(.78, .75, .68)
+  b.count:SetPoint("TOPRIGHT", b, "TOPRIGHT", -9, -26)
+  b:SetScript("OnClick", function(self)
+    if not self.class then return end
+    Z.class, Z.view.class.deep, Z.y, W.moved = self.class, 1, 0, nil
+    ns.matrixRefresh(true)
+  end)
+  return b
+end
+function Z.K.draw()
+  local mine, all, at = Z.K.mine(), global("RAID_CLASS_COLORS"), global("CLASS_ICON_TCOORDS")
+  for i, b in ipairs(W.classRows) do
+    local z = Z.classes and Z.classes[i]
+    b.class = z and z.id
+    b:SetShown(z ~= nil)
+    if z then
+      local picked_ = Z.view.class.deep > 0 and z.id == Z.class
+      paint(b, picked_ and STYLE.on or STYLE.next, picked_)
+      local xy, c = at and at[z.id], all and all[z.id]
+      b.icon:SetTexture(xy and "Interface\\TargetingFrame\\UI-Classes-Circles" or "Interface\\Icons\\INV_Misc_QuestionMark")
+      if xy then b.icon:SetTexCoord(xy[1], xy[2], xy[3], xy[4]) else b.icon:SetTexCoord(0, 1, 0, 1) end
+      b.title:SetText(z.name)
+      if c then b.title:SetTextColor(c.r, c.g, c.b) else b.title:SetTextColor(1, .82, 0) end
+      b.you:SetText(z.id == mine and "You" or "")
+      b.sub:SetText(levels(z.low, z.high))
+      b.count:SetText(z.quests == 1 and "1 quest" or z.quests .. " quests")
+    end
+  end
+  local z = Z.view.class.deep > 0 and chosen()
+  W.hint:SetText("")
+  W.count:SetText(z and "Class quests: " .. z.name or Z.classes and "Class quests" or "")
 end
 
 local function newLand()
@@ -2077,38 +2246,57 @@ local function newLand()
   b.name:SetPoint("RIGHT", b, "RIGHT", -2, 0)
   b:SetScript("OnClick", function(self)
     if not self.land then return end
-    Z.zone, Z.begin, Z.y, W.moved = guess(self.land), nil, 0, nil
+    Z.land, Z.y, W.moved = self.land, 0, nil
+    if Z.view.zones.deep == 0 then Z.first = 0   -- only the list changes
+    else Z.zone, Z.view.zones.deep = guess(self.land), 1 end
     ns.matrixRefresh(true)
   end)
   return b
 end
 local function drawLands(now)
   local all, wide = lands(), 0
+  local continents = #all - (Z.dungeons and Z.dungeons[1] and 1 or 0)
   for i = 1, math.max(#all, #W.lands) do
     local l, b = all[i], W.lands[i]
     if l and not b then b = newLand() W.lands[i] = b end
     b.land = l and l.id
     b:SetShown(l ~= nil)
     if l then
-      b.name:SetText(#all == 1 and l.id == 0 and "All zones" or l.name)
+      b.name:SetText(continents == 1 and l.id == 0 and "All zones" or l.name)
       wide = wide + b.name:GetUnboundedStringWidth()
     end
   end
-  local x, spare = 6, (LEFT_W - 12 - (#all - 1) * 4 - wide) / math.max(1, #all)   -- a long name gets a wider button
-  for i, l in ipairs(all) do
-    local b, st = W.lands[i], l.id == now and STYLE.on or STYLE.next
-    local w = math.max(30, b.name:GetUnboundedStringWidth() + spare)
-    b:SetPoint("TOPLEFT", W.left, "TOPLEFT", x, -6)
-    b:SetWidth(w)
-    paint(b, st, l.id == now)
-    b.name:SetTextColor(st[2][1], st[2][2], st[2][3])
-    x = x + w + 4
+  -- one row of buttons if there's room to read them, else two
+  local rows = { {} }
+  if wide + #all * 14 + (#all - 1) * 4 > LEFT_W - 12 and #all > 2 then
+    for i = 1, #all do
+      if i > math.ceil(#all / 2) then rows[2] = rows[2] or {} table.insert(rows[2], i) else rows[1][i] = i end
+    end
+  else for i = 1, #all do rows[1][i] = i end end
+  for y, row in ipairs(rows) do
+    local width = 0
+    for _, i in ipairs(row) do width = width + W.lands[i].name:GetUnboundedStringWidth() end
+    local x, spare = 6, (LEFT_W - 12 - (#row - 1) * 4 - width) / math.max(1, #row)   -- a long name gets a wider button
+    for _, i in ipairs(row) do
+      local l, b = all[i], W.lands[i]
+      local st = l.id == now and STYLE.on or STYLE.next
+      local w = math.max(30, b.name:GetUnboundedStringWidth() + spare)
+      b:SetPoint("TOPLEFT", W.left, "TOPLEFT", x, -6 - (y - 1) * 28)
+      b:SetWidth(w)
+      paint(b, st, l.id == now)
+      b.name:SetTextColor(st[2][1], st[2][2], st[2][3])
+      x = x + w + 4
+    end
+  end
+  for i, b in ipairs(W.zoneRows) do   -- the list starts under the buttons
+    b:SetPoint("TOPLEFT", W.left, "TOPLEFT", 6, -35 - (#rows - 1) * 28 - (i - 1) * (ROW_H + 3))
   end
 end
 
 function Z.build()
-  W.zoneRows, W.boxes, W.tabs, W.lands = {}, {}, {}, {}
+  W.zoneRows, W.boxes, W.tabs, W.lands, W.classRows = {}, {}, {}, {}, {}
   for i = 1, MOST_ROWS do W.zoneRows[i] = newRow(i) end
+  for i = 1, 9 do W.classRows[i] = Z.K.row(i) end
   W.zoneCanvas = CreateFrame("Frame", nil, W.right)
   W.zoneCanvas:SetPoint("TOPLEFT", W.canvas, "TOPLEFT", 0, 0)
   W.zoneCanvas:SetSize(W.canvas:GetWidth(), W.canvas:GetHeight())
@@ -2117,12 +2305,14 @@ function Z.build()
   W.zoneCanvas:SetScript("OnMouseWheel", function(_, delta) moveBoxes(Z.y - delta * 60) end)
   W.zoneInside = CreateFrame("Frame", nil, W.zoneCanvas)
   W.zoneInside:SetSize(W.canvas:GetWidth(), W.canvas:GetHeight())
+  W.heads = {}   -- "Chains" and "Single quests" on the class page
+  for i, t in ipairs({ "Chains", "Single quests" }) do
+    W.heads[i] = text(W.zoneInside, "GameFontNormal")
+    W.heads[i]:SetText(t)
+  end
   Z.y = 0
-  W.back = CreateFrame("Button", nil, W, "UIPanelButtonTemplate")
-  W.back:SetSize(120, 22)
-  W.back:SetPoint("RIGHT", W.whole, "LEFT", -6, 0)
-  W.back:SetText("Back to the list")
-  W.back:SetScript("OnClick", function() Z.begin, W.moved = nil, nil untip() draw() end)
+  Z.arrows()
+  Z.sheet()
   for i, t in ipairs(TABS) do
     local b = CreateFrame("Button", nil, W, "PanelTabButtonTemplate")   -- the game's own tabs, like on the friends window
     if i == 1 then b:SetPoint("TOPLEFT", W, "BOTTOMLEFT", 16, 2) else b:SetPoint("TOPLEFT", W.tabs[i - 1], "TOPRIGHT", 3, 0) end
@@ -2143,30 +2333,35 @@ function Z.build()
   end
 end
 
-function Z.turn()   -- show what belongs to this page and hide the other one
-  local tab = options().tab == "zones" and "zones" or "mine"
+function Z.turn()   -- show what belongs to this page and hide the other ones
+  local tab = options().tab
+  if tab ~= "zones" and tab ~= "class" then tab = "mine" end
   local pick, drop = global("PanelTemplates_SelectTab"), global("PanelTemplates_DeselectTab")
   if Z.shown ~= tab then
     for i, t in ipairs(TABS) do
       if t[1] == tab then pick(W.tabs[i]) else drop(W.tabs[i]) end
     end
+    if Z.shown then Z.y = 0 end
     Z.shown = tab
   end
-  if tab == "mine" then
-    Z.chain = nil
+  if tab ~= "zones" then
     for _, b in ipairs(W.zoneRows) do b:SetShown(false) end
     for _, b in ipairs(W.lands) do b:SetShown(false) end
+  end
+  if tab ~= "class" then for _, b in ipairs(W.classRows) do b:SetShown(false) end end
+  if tab == "mine" then
+    Z.chain = nil
     W.zoneCanvas:SetShown(false)
-    W.back:SetShown(false)
-    W.canvas:SetShown(true)
-    W.whole:SetShown(true)
   else for _, b in ipairs(W.blocks) do b:SetShown(false) end end
 end
 
+function Z.landOf(z) return z and (z.dungeon and "dungeons" or z.continent or 0) end
 local function drawRows()
-  local list, now = {}, chosen()
-  local land = now and (now.continent or 0)
-  for _, z in ipairs(Z.list or EMPTY) do if (z.continent or 0) == land then list[#list + 1] = z end end
+  local list, now = {}, Z.view.zones.deep > 0 and chosen() or nil
+  Z.land = now and Z.landOf(now) or Z.land or Z.landOf(chosen())   -- with nothing picked the list still shows one continent
+  local land = Z.land
+  if land == "dungeons" then list = Z.dungeons or {}
+  else for _, z in ipairs(Z.list or EMPTY) do if (z.continent or 0) == land then list[#list + 1] = z end end end
   drawLands(land)
   if Z.zone and Z.seen ~= Z.zone then   -- another zone: scroll to it
     for i, z in ipairs(list) do
@@ -2180,21 +2375,32 @@ local function drawRows()
     b.zone = z and z.id
     b:SetShown(z ~= nil)
     if z then
-      local mine, off, done = z.id == Z.zone, hard(z.low, z.high) ~= 0, 0
-      for _, e in ipairs(z.chains) do if ns.state(me().key, e.goal) == "done" then done = done + 1 end end
+      local mine, off = now ~= nil and z.id == Z.zone, hard(z.low, z.high) ~= 0
+      local done, all = 0, #z.chains
+      if z.dungeon then   -- by quests: a single one isn't a chain
+        all = 0
+        for _, e in ipairs(z.chains) do
+          for _, id in ipairs(e.ids) do
+            all = all + 1
+            if ns.state(me().key, id) == "done" then done = done + 1 end
+          end
+        end
+      else for _, e in ipairs(z.chains) do if ns.state(me().key, e.goal) == "done" then done = done + 1 end end end
       paint(b, mine and STYLE.on or off and STYLE.later or STYLE.next, mine)
       local st = mine and STYLE.on or off and STYLE.later or STYLE.next
       b.title:SetText(z.name)
       b.title:SetWidth(z.name == Z.here() and LEFT_W - 104 or LEFT_W - 36)
       b.title:SetTextColor(st[2][1], st[2][2], st[2][3])
       b.here:SetText(z.name == Z.here() and "You're here" or "")
-      b.sub:SetText(levels(z.low, z.high))
+      b.sub:SetText((z.raid and "Raid  ·  " or "") .. levels(z.low, z.high))
       b.sub:SetTextColor(nudge(z.low, z.high))
-      b.count:SetText(done > 0 and done .. "/" .. #z.chains .. " done" or #z.chains == 1 and "1 chain" or #z.chains .. " chains")
+      local one, more = z.dungeon and "1 quest" or "1 chain", z.dungeon and " quests" or " chains"
+      b.count:SetText(done > 0 and done .. "/" .. all .. " done" or all == 1 and one or all .. more)
     end
   end
   W.hint:SetText(#list > MOST_ROWS and "Scroll for more: " .. Z.first + 1 .. "-" .. Z.first + MOST_ROWS .. " of " .. #list or "")
-  W.count:SetText(#list == 0 and "" or (now and now.land and now.land .. ": " or "") .. "big chains in " .. #list .. (#list == 1 and " zone" or " zones"))
+  if land == "dungeons" then W.count:SetText("Dungeons: quests in " .. #list .. (#list == 1 and " dungeon" or " dungeons and raids"))
+  else W.count:SetText(#list == 0 and "" or (list[1].land and list[1].land .. ": " or "") .. "big chains in " .. #list .. (#list == 1 and " zone" or " zones")) end
 end
 
 local function best(z, open)   -- where to start: what I'm on, else the one closest to my level that I can pick up now
@@ -2211,16 +2417,51 @@ end
 
 local LAST = { done = 2, race = 3 }   -- the others keep their order, by level
 local IDLE = { done = "Done", race = "Not for your race", stuck = "Nothing you can do here right now" }
-local SHORT = { ready = "turn one in", on = "you're on it", done = "done", race = "not for your race", stuck = "nothing to do now" }
+local SHORT = { ready = "turn one in", on = "you're on it", done = "done", race = "not for your race", stuck = "nothing to do now", first = "another quest first" }
 local SAY = { ready = "Next here: ", on = "Next here: ", open = "Start here: " }
+function Z.K.race(bit)
+  local id = Z.K.BITS[bit]
+  if not id then id = 1 while 2 ^ (id - 1) < bit do id = id + 1 end end
+  local info = global("C_CreatureInfo")
+  local ok, x = pcall(function() return info.GetRaceInfo(id) end)
+  return ok and type(x) == "table" and type(x.raceName) == "string" and x.raceName ~= "" and x.raceName or nil
+end
+function Z.K.only(c)   -- when every way into a class chain is for some races only
+  local mask = 0
+  for _, id in ipairs(c.list) do
+    if not next(beside(c, index.before, id)) then
+      local races = index.races[id]
+      if not races then return nil end
+      for _, v in ipairs(c.same[id] or { id }) do mask = mask + (index.races[v] or 0) - common(mask, bitsOf(index.races[v] or 0)) end
+    end
+  end
+  local t, had = {}, {}
+  for _, bit in ipairs(bitsOf(mask)) do
+    local name = Z.K.race(bit)
+    if not name then return nil end
+    if not had[name] then had[name] = true t[#t + 1] = name end
+  end
+  return #t > 0 and "Only for " .. table.concat(t, ", ") or nil
+end
+function Z.K.needed(c)   -- quests outside the box that the first one needs
+  local t, any = {}, true
+  for x, why in pairs(index.before[c.first] or EMPTY) do
+    if why ~= "soft" and why ~= "order" and not c.has[x] then t[#t + 1], any = x, any and why == "any" end
+  end
+  table.sort(t, earlier)
+  t.any = any
+  return #t > 0 and t or nil
+end
+
 local function drawBoxes(z)
   local list, open = {}, {}
+  local class = z and z.class
   for i, e in ipairs(z and z.chains or EMPTY) do
     local c = chain(e)
     local how = where(c, z)
-    c.no = i + 1000 * (LAST[how] or 1)
+    c.no = i + (class and 0 or 1000 * (LAST[how] or 1))   -- by class they stay by level
     list[i] = c
-    if not LAST[how] then open[#open + 1] = c end
+    if not LAST[how] and not c.other then open[#open + 1] = c end
   end
   table.sort(list, function(a, b) return a.no < b.no end)
   for _, s in ipairs({ W.title, W.about, W.now, W.goal, W.pair }) do s:SetText("") end
@@ -2228,8 +2469,19 @@ local function drawBoxes(z)
   if z then
     pick = best(z, open)
     W.title:SetText(z.name)
-    W.about:SetText((z.near and "in " .. z.near .. "  ·  " or "") .. (#list == 1 and "1 big chain" or #list .. " big chains") .. (z.low > 0 and "  ·  " .. levels(z.low, z.high):lower() or ""))
-    if pick then
+    local range = z.low > 0 and "  ·  " .. levels(z.low, z.high):lower() or ""
+    if class then
+      local many = 0
+      for _, c in ipairs(list) do if c.entry.steps > 1 then many = many + 1 end end
+      W.about:SetText((many == 1 and "1 chain" or many .. " chains") .. "  ·  " .. (z.quests == 1 and "1 quest" or z.quests .. " quests") .. range)
+    elseif z.dungeon then
+      local n = 0
+      for _, e in ipairs(z.chains) do n = n + #e.ids end
+      W.about:SetText((z.raid and "Raid  ·  " or "") .. (z.near and "in " .. z.near .. "  ·  " or "") .. (n == 1 and "1 quest" or n .. " quests") .. range)
+    else W.about:SetText((z.near and "in " .. z.near .. "  ·  " or "") .. (#list == 1 and "1 big chain" or #list .. " big chains") .. range) end
+    local where_ = class and "of this class" or z.dungeon and "for this place" or "that starts here"
+    if class and class ~= Z.K.mine() then W.now:SetText("Another class's quests. Arrows show where they start.")
+    elseif pick then
       local how, first, line = where(pick, z)
       W.now:SetText(SAY[how] .. "|cffffd100" .. titleOf(pick.start) .. "|r. " .. line)
       W.pair:SetText(P.line({ first }))
@@ -2239,11 +2491,13 @@ local function drawBoxes(z)
         local how, _, _, need = where(c, z)
         if how == "wait" and (not from or need < from) then soon, from = c, need end
       end
-      W.now:SetText(#open == 0 and "You finished every big chain that starts here." or soon and "Too early for you. The first one opens at level " .. from .. ": |cffffd100" .. titleOf(soon.start) .. "|r." or "Nothing for you to start here right now.")
+      W.now:SetText(#open == 0 and "You finished every " .. ((class or z.dungeon) and "quest " or "big chain ") .. where_ .. "." or soon and "Too early for you. The first one opens at level " .. from .. ": |cffffd100" .. titleOf(soon.start) .. "|r." or "Nothing for you to start here right now.")
     end
-    W.goal:SetText("Click a chain to see every step.")
+    W.goal:SetText((class or z.dungeon) and "Click a box to see every step." or "Click a chain to see every step.")
   end
-  local down = { 10, 10 }   -- where the next box goes, left and right
+  Z.next = list[1] and (pick or list[1]).start   -- where the right arrow goes
+  local down, no, group = { 10, 10 }, 0, nil   -- where the next box goes, left and right
+  for _, h in ipairs(W.heads) do h:SetShown(false) end
   for i = 1, math.max(#list, #W.boxes) do
     local c, b = list[i], W.boxes[i]
     if c and not b then b = newBox() W.boxes[i] = b end
@@ -2253,15 +2507,27 @@ local function drawBoxes(z)
       local e = c.entry
       local how, id, line, need = where(c, z)
       local style = STYLE[how] or STYLE.later
-      if how == "open" and hard(e.low, e.high) ~= 0 then style = STYLE.next end
+      if how == "open" and hard(e.low, e.high) ~= 0 or how == "other" or how == "first" then style = STYLE.next end
+      no = no + 1
+      if class then   -- a heading over the chains, and one over the single quests
+        local g = e.steps > 1 and 1 or 2
+        if g ~= group then
+          group, no = g, 1
+          local y = math.max(down[1], down[2])
+          W.heads[g]:SetPoint("TOPLEFT", W.zoneInside, "TOPLEFT", 16, -y)
+          W.heads[g]:SetShown(true)
+          down = { y + 20, y + 20 }
+        end
+      end
       paint(b, style, c == pick or how == "on" or how == "ready")
       setIcon(b.icon, (how == "wait" or style == STYLE.next) and "next" or how)
       b.title:SetText(titleOf(c.start))
       b.title:SetTextColor(style[2][1], style[2][2], style[2][3])
       local done, all = counted(c)
-      b.info:SetText((e.low > 0 and levels(e.low, e.high) .. "  ·  " or "") .. (SHORT[how] or (done > 0 and done .. " of " .. all .. " done" or e.steps .. " steps") .. (how == "wait" and "  ·  from level " .. need or "")))
-      b.info:SetTextColor(nudge(e.low, e.high))
-      local spot = (how == "open" or how == "wait") and Z.where(id)
+      local steps = e.steps == 1 and (#c.list == 1 and "1 quest" or #c.list .. " quests") or e.steps .. " steps"
+      b.info:SetText((e.low > 0 and levels(e.low, e.high) .. "  ·  " or "") .. (SHORT[how] or (done > 0 and done .. " of " .. all .. " done" or steps) .. (how == "wait" and "  ·  from level " .. need or "")))
+      if c.other then b.info:SetTextColor(.78, .75, .68) else b.info:SetTextColor(nudge(e.low, e.high)) end
+      local spot = (how == "open" or how == "wait" or how == "other" or how == "first") and Z.where(id)
       b.quest = spot and spot.point and id or nil
       b.arrow:SetShown(b.quest ~= nil)
       local who = {}
@@ -2284,12 +2550,15 @@ local function drawBoxes(z)
         end
       end
       b.title:SetWidth(BOX_W - 38 - right - (#who > 0 and 6 + #who * 16 or 0))
-      local wide, side, y = Z.wide[c.start], (i - 1) % 2 + 1, BOX_H + 2
+      local extra = c.only and Z.K.ONLY or 0
+      b.only:SetText(c.only or "")
+      b.only:SetShown(c.only ~= nil)
+      local wide, side, y = Z.wide[c.start], (no - 1) % 2 + 1, BOX_H + 2 + extra
       b.more.text:SetText(wide and "Show less" or "Read more")
       setGauge(b.gauge, done, all)
       b.count:SetText(done .. "/" .. all)
-      b.gauge:SetShown(wide or false)
-      b.count:SetShown(wide or false)
+      b.gauge:SetShown(wide and not c.other or false)
+      b.count:SetShown(wide and not c.other or false)
       local says = { line or IDLE[how], wide and task(how, id) or "", ending(c), wide and before(c, z, id) or "" }
       for k, t in ipairs(b.long) do
         local on = wide and says[k] ~= ""
@@ -2300,7 +2569,7 @@ local function drawBoxes(z)
           y = y + t:GetStringHeight() + 5
         end
       end
-      b.top, b.low = down[side], down[side] + (wide and y + 26 or BOX_H)
+      b.top, b.low = down[side], down[side] + (wide and y + (c.other and 4 or 26) or BOX_H + extra)
       b:SetPoint("TOPLEFT", W.zoneInside, "TOPLEFT", 12 + (side - 1) * (BOX_W + BOX_GAP), -b.top)
       b:SetSize(BOX_W, b.low - b.top)
       down[side] = b.low + BOX_GAP
@@ -2310,39 +2579,273 @@ local function drawBoxes(z)
   moveBoxes(Z.y)
 end
 
-function Z.draw()
-  local z = chosen()
+function Z.K.page()
+  local z, tab = chosen(), options().tab
+  local v, class = Z.view[tab], z and z.class
+  local at, list = nil, {}
   Z.chain = nil
-  for _, e in ipairs(z and z.chains or EMPTY) do
+  for i, e in ipairs(z and z.chains or EMPTY) do
     local c = chain(e)
+    if class then
+      c.class, c.other = class, class ~= Z.K.mine()
+      if not c.other then for _, id in ipairs(c.ids) do home[id] = c end end
+    end
     foldTwins(c)
-    look(c)
     c.first = c.rep[c.start] or c.start   -- someone took another version of it
-    if c.start == Z.begin then Z.chain = c end
+    look(c)
+    if class then c.only, c.pre = Z.K.only(c), Z.K.needed(c) end
+    if c.start == v.begin then at = c end
+    list[i] = c
   end
+  if z and v.deep == 3 then   -- stay on the quest, in whichever box has it now
+    if not Z.holds(at, v.quest) then
+      for _, c in ipairs(list) do if Z.holds(c, v.quest) then at, v.begin = c, c.start break end end
+    end
+    if not Z.holds(at, v.quest) then v.deep = 2 end
+  end
+  if z and v.deep == 2 and not at then v.deep = 1 end
+  if v.deep > 1 then Z.chain = at end
   tree = Z.chain and plan(Z.chain) or { cards = {}, lines = {}, left = 0, width = 0, rows = 0, hidden = 0 }
   tree.chain = Z.chain
-  drawRows()
-  drawParty()
-  W.canvas:SetShown(Z.chain ~= nil)
-  W.zoneCanvas:SetShown(Z.chain == nil and z ~= nil)
-  W.whole:SetShown(Z.chain ~= nil)
-  W.back:SetShown(Z.chain ~= nil)
+  if tab == "class" then Z.K.draw() else drawRows() end
+  W.canvas:SetShown(v.deep == 2 and Z.chain ~= nil)
+  W.zoneCanvas:SetShown(v.deep == 1 and z ~= nil)
+  W.whole:SetShown(v.deep == 2 and Z.chain ~= nil)
   if Z.chain then
     head(Z.chain)
     drawTree()
-  else drawBoxes(z) end
+  elseif v.deep == 1 then drawBoxes(z)
+  else drawBoxes(nil) end   -- nothing picked: the main field is empty
   local none = ""
   if not z then
-    if refused then none = "Update Questie and Quest DM to see the chains by zone."
+    local class_ = tab == "class"
+    if refused then none = "Update Questie and Quest DM to see " .. (class_ and "the class quests." or "the chains by zone.")
     elseif not lib then none = "This page needs Questie (or QuestieDB) on your own PC."
     elseif reading then none = "Reading quest chains... " .. percent .. "%"
+    elseif class_ then none = "Looking for the class quests..."
     elseif not Z.list then none = "Looking for the big chains..."
     else none = "No big chains found." end
   end
   W.empty:SetText(none)
   W.empty:SetPoint("CENTER", W.canvas, "CENTER", 0, 20)
   foot()
+end
+
+function Z.draw()
+  drawParty()
+  local z = chosen()
+  if not (z and z.class and index and index.own) then return Z.K.page() end
+  -- A class page: the class quests' own links stand in for the usual ones, and only I count. Put back whatever happens.
+  local all, group, shown, m = index, people, columns, me()
+  Z.real, index, people, columns = all, all.own, { m }, {}
+  local ok, err = pcall(Z.K.page)
+  index, people, columns, Z.real = all, group, shown, nil
+  if not ok then error(err, 0) end
+end
+
+---------------------------------------------------------------------------------------------------
+-- How far in the journal is. 0 = only the list on the left, 1 = the boxes of a zone, dungeon or class, 2 = a chain as a tree,
+-- 3 = one quest, with the quests of its chain next to it. My chains has 2 and 3 only. Each page keeps its own level and what
+-- was open (Z.view), and the two arrows at the top go one level out or in.
+---------------------------------------------------------------------------------------------------
+Z.Q = { W = 214, H = 36, MOST = 12, first = 0 }   -- the quests of the chain
+function Z.Q.view() local tab = options().tab if tab ~= "zones" and tab ~= "class" then tab = "mine" end return Z.view[tab], tab end
+function Z.Q.name(c) return c.rest and "Other quests" or titleOf(c.start or c.ids[1]) end
+
+function Z.holds(c, id)   -- the quest as this chain lists it, or nil
+  if not (c and id) then return nil end
+  id = c.rep and c.rep[id] or id
+  for _, x in ipairs(c.list) do if x == id then return x end end
+end
+
+function Z.read(id)   -- all the way in: one quest of the chain that's open
+  local v = Z.Q.view()
+  v.quest, v.deep = id, 3
+  untip()
+  draw()
+end
+
+function Z.Q.into()   -- one level in: what it's called, and how to get there. nil = there's nothing further
+  local v, tab = Z.Q.view()
+  if v.deep == 2 then
+    local c = tree and tree.chain
+    local id = c and (Z.holds(c, v.quest) or c.now[1] or Z.holds(c, c.first) or c.list[1])
+    if id then return titleOf(id), function() Z.read(id) end end
+  elseif v.deep == 1 then
+    local z, start = chosen(), nil
+    for _, e in ipairs(z and z.chains or EMPTY) do if e.start == v.begin then start = e.start end end
+    start = start or z and Z.next
+    if start then return titleOf(start), function() v.begin, v.deep, W.moved = start, 2, v.begin == start and W.moved or nil end end
+  elseif v.deep == 0 then
+    local z = chosen()
+    if tab == "zones" and Z.list and (not z or Z.landOf(z) ~= Z.land) then
+      local id = guess(Z.land)
+      for _, list in ipairs({ Z.list, Z.dungeons or EMPTY }) do for _, x in ipairs(list) do if x.id == id then z = x end end end
+    end
+    if z then
+      return z.class and "the " .. z.name .. " quests" or "the chains in " .. z.name, function()
+        if tab == "zones" then Z.zone = z.id end
+        v.deep, Z.y = 1, 0
+      end
+    end
+  end
+end
+function Z.Q.out()   -- one level out, the same way
+  local v, tab = Z.Q.view()
+  if v.deep == 3 then
+    local c = tree and tree.chain
+    if c then return Z.Q.name(c), function() v.deep = 2 end end
+  elseif v.deep == 2 and tab ~= "mine" then
+    local z = chosen()
+    if z then return z.class and "the " .. z.name .. " quests" or "the chains in " .. z.name, function() v.deep = 1 end end
+  elseif v.deep == 1 then
+    return "the list of " .. (tab == "class" and "classes" or Z.land == "dungeons" and "dungeons" or "zones"), function() v.deep = 0 end
+  end
+end
+
+function Z.arrows()   -- the spellbook's page buttons, at the top left
+  W.arrows = {}
+  for i, a in ipairs({ { "PrevPage", Z.Q.out, "Back to " }, { "NextPage", Z.Q.into, "To " } }) do
+    local b = CreateFrame("Button", nil, W)
+    b:SetSize(28, 28)
+    b:SetPoint("TOPLEFT", W, "TOPLEFT", 64 + (i - 1) * 29, -29)
+    local art = "Interface\\Buttons\\UI-SpellbookIcon-" .. a[1] .. "-"
+    b:SetNormalTexture(art .. "Up")
+    b:SetPushedTexture(art .. "Down")
+    b:SetDisabledTexture(art .. "Disabled")
+    b:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+    local function hint(self)
+      local where = a[2]()
+      if not where then return GameTooltip:Hide() end
+      GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+      GameTooltip:SetText(a[3] .. where, 1, .82, 0)
+      GameTooltip:Show()
+    end
+    b:SetScript("OnEnter", function(self) Z.Q.over = self hint(self) end)
+    b:SetScript("OnLeave", function() Z.Q.over = nil GameTooltip:Hide() end)
+    b:SetScript("OnClick", function(self)
+      local _, go = a[2]()
+      if not go then return end
+      untip()
+      go()
+      draw()
+      if Z.Q.over == self then hint(self) end   -- the mouse is still on it: it goes somewhere else now
+    end)
+    b.hint = hint
+    W.arrows[i] = b
+  end
+end
+
+function Z.Q.row(i)
+  local b = panel(W.quest)
+  b:SetPoint("TOPLEFT", W.quest, "TOPLEFT", 2, -(i - 1) * (Z.Q.H + 3))
+  b:SetSize(Z.Q.W - 4, Z.Q.H)
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b.icon = b:CreateTexture(nil, "ARTWORK")
+  b.icon:SetSize(16, 16)
+  b.icon:SetPoint("LEFT", b, "LEFT", 8, 0)
+  b.mark = text(b, "GameFontNormalLarge", "CENTER")
+  b.mark:SetPoint("CENTER", b, "LEFT", 16, 0)
+  b.title = text(b, "GameFontNormalSmall")
+  b.title:SetPoint("TOPLEFT", b, "TOPLEFT", 29, -6)
+  b.title:SetPoint("TOPRIGHT", b, "TOPRIGHT", -7, -6)
+  b.sub = text(b)
+  b.sub:SetPoint("TOPLEFT", b, "TOPLEFT", 29, -20)
+  b.sub:SetPoint("TOPRIGHT", b, "TOPRIGHT", -7, -20)
+  b:SetScript("OnClick", function(self, button)
+    if not self.id then return end
+    local v = Z.Q.view()
+    if button == "RightButton" and self.id == Z.Q.id then
+      v.deep = 2
+      untip()
+      return draw()
+    end
+    Z.read(self.id)
+  end)
+  b:SetScript("OnEnter", function(self)
+    if not self.id then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(titleOf(self.id), 1, .82, 0)
+    GameTooltip:AddLine(self.id == Z.Q.id and "Right-click: back to the chain." or "Click to read it.", .6, .8, 1)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return b
+end
+
+function Z.Q.list(c)   -- the list, from Z.Q.first on
+  Z.Q.first = math.max(0, math.min(Z.Q.first, #c.list - Z.Q.MOST))
+  for i, b in ipairs(W.questRows) do
+    local id = c.list[i + Z.Q.first]
+    b.id = id
+    b:SetShown(id ~= nil)
+    if id then
+      local s = c.mark[id]
+      local far = id == c.goal and (s == "later" or s == "next")
+      local st = far and STYLE.goal or STYLE[s]
+      paint(b, id == Z.Q.id and STYLE.on or st, id == Z.Q.id)
+      setIcon(b.icon, not far and s or nil)
+      b.mark:SetText(far and "*" or "")
+      b.mark:SetTextColor(st[2][1], st[2][2], st[2][3])
+      b.title:SetText(titleOf(id))
+      b.title:SetTextColor(st[2][1], st[2][2], st[2][3])
+      b.sub:SetText(level(id) > 0 and "Level " .. level(id) or "")
+      b.sub:SetTextColor(st[3][1], st[3][2], st[3][3])
+    end
+  end
+  W.questMore:SetText(#c.list > Z.Q.MOST and "Scroll for more: " .. Z.Q.first + 1 .. "-" .. Z.Q.first + Z.Q.MOST .. " of " .. #c.list or "")
+end
+
+function Z.sheet()   -- built once: the list of quests, and the page next to it
+  local wide, high = W.canvas:GetWidth(), HEIGHT - TOP - BOTTOM - 68
+  W.quest = CreateFrame("Frame", nil, W.right)
+  W.quest:SetPoint("TOPLEFT", W.right, "TOPLEFT", 4, -62)
+  W.quest:SetSize(wide, high)
+  W.quest:EnableMouseWheel(true)
+  W.quest:SetScript("OnMouseWheel", function(_, delta)
+    local c = tree and tree.chain
+    if not c then return end
+    Z.Q.first = Z.Q.first - delta * 2
+    Z.Q.list(c)
+  end)
+  W.questRows = {}
+  for i = 1, Z.Q.MOST do W.questRows[i] = Z.Q.row(i) end
+  W.questMore = text(W.quest, "GameFontDisableSmall", "CENTER")
+  W.questMore:SetPoint("BOTTOM", W.quest, "BOTTOMLEFT", Z.Q.W / 2, 4)
+  W.page = CreateFrame("Frame", nil, W.quest)
+  W.page:SetPoint("TOPLEFT", W.quest, "TOPLEFT", Z.Q.W + 4, 0)
+  W.page:SetSize(wide - Z.Q.W - 4, high)
+  W.quest:Hide()
+end
+
+function Z.level3()   -- after every redraw: the quest level, the header's shape and the arrows
+  local v = Z.Q.view()
+  local c = tree and tree.chain
+  local id = v.deep == 3 and Z.holds(c, v.quest) or nil
+  local deep = id ~= nil
+  W.rule:SetShown(v.deep > 0)
+  W.rule:SetPoint("TOPLEFT", W.right, "TOPLEFT", 12, deep and -54 or -HEAD_H - 4)
+  W.rule:SetPoint("TOPRIGHT", W.right, "TOPRIGHT", -12, deep and -54 or -HEAD_H - 4)
+  W.goal:SetPoint("TOPLEFT", W.right, "TOPLEFT", 16, deep and -37 or -52)
+  W.goal:SetPoint("TOPRIGHT", W.right, "TOPRIGHT", -16, deep and -37 or -52)
+  W.quest:SetShown(deep)
+  if deep then
+    W.now:SetText("")
+    W.pair:SetText("")
+    W.empty:SetText("")
+    if Z.Q.id ~= id or Z.Q.chain ~= c.ids[1] then   -- another quest: have it in sight
+      for i, x in ipairs(c.list) do
+        if x == id and (i <= Z.Q.first or i > Z.Q.first + Z.Q.MOST) then Z.Q.first = i - math.ceil(Z.Q.MOST / 2) end
+      end
+    end
+    Z.Q.id, Z.Q.chain = id, c.ids[1]
+    Z.Q.list(c)
+    if ns.detail then ns.detail(W.page, id, c.class ~= nil) end
+  else
+    Z.Q.id = nil
+    if ns.detailClose then ns.detailClose() end
+  end
+  for i, f in ipairs({ Z.Q.out, Z.Q.into }) do W.arrows[i]:SetEnabled(f() ~= nil) end
 end
 end
 
@@ -2351,9 +2854,16 @@ end
 ---------------------------------------------------------------------------------------------------
 function draw()
   Z.turn()
-  if options().tab == "zones" then return Z.draw() end
-  local c
-  for _, x in ipairs(book) do if picked and x.has[picked] then c = x break end end
+  if options().tab == "zones" or options().tab == "class" then
+    Z.draw()
+    return Z.level3()
+  end
+  local v, c = Z.view.mine, nil
+  if v.deep == 3 then   -- stay on the quest, in whichever chain has it now
+    for _, x in ipairs(book) do if Z.holds(x, v.quest) then c = x break end end
+    if not c and not reading then v.deep = 2 end
+  end
+  if not c then for _, x in ipairs(book) do if picked and x.has[picked] then c = x break end end end
   c = c or book[1]
   if c then
     picked = c.now[1] or c.ids[1]
@@ -2361,6 +2871,8 @@ function draw()
     tree.chain = c
   else tree = { cards = {}, lines = {}, left = 0, width = 0, rows = 0, hidden = 0 } end
   W.count:SetText(#book == 0 and "" or #chains == 1 and "1 quest chain" or #chains .. " quest chains")
+  W.canvas:SetShown(v.deep == 2)
+  W.whole:SetShown(v.deep == 2)
   drawBlocks()
   drawParty()
   head(c)
@@ -2373,6 +2885,7 @@ function draw()
   W.empty:SetText(#chains == 0 and none or "")
   W.empty:SetPoint("CENTER", W.canvas, "CENTER", 0, #book > 0 and -120 or 20)
   foot()
+  Z.level3()
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -2417,7 +2930,11 @@ function update()
   for _, id in ipairs(sorted(asked)) do add(id) end
   for _, c in ipairs(chains) do for _, id in ipairs(c.ids) do if not lib then t[#t + 1] = ns.title(id) end end end   -- titles the game is still loading
   for _, id in ipairs(Z.ids or EMPTY) do add(id) end
-  if options().tab == "zones" then t[#t + 1] = Z.here() .. "/" .. Z.level() end
+  if options().tab == "zones" or options().tab == "class" then t[#t + 1] = Z.here() .. "/" .. Z.level() end
+  local log = Z.own and global("C_QuestLog")
+  for _, id in ipairs(Z.own or EMPTY) do
+    t[#t + 1] = log and log.IsOnQuest(id) and (log.IsComplete(id) and "r" or progress(id) or "o") or ns.state(me().key, id) or "?"
+  end
   t = table.concat(t, ",")
   if not new and t == answers and not reading then return end
   if not new then forgetStates(quests) end
@@ -2428,6 +2945,8 @@ end
 
 function ns.matrixShown() return W ~= nil and W:IsShown() and true or false end
 function ns.journal() return W end
+
+function ns.questieLib() if findLib() then return lib end end   -- for Detail.lua
 
 function ns.questInfo(id)   -- what Detail.lua shows that comes from QuestieDB
   findLib()

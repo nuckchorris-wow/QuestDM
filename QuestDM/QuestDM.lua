@@ -13,12 +13,12 @@
 -- Changes go out the moment they happen; on top of that whole quest logs are compared every so often. Everyone picks how often for
 -- their own box. When the DM checks, everyone answers right away, whatever they picked.
 -- Every switch and command is under Options > AddOns, the main ones also in the gear on the box, explained when you hover over them. Typed: /qdm
--- The quest journal (my quest chains as trees) is in Matrix.lua, and the quest window a right-click opens there in Detail.lua.
+-- The quest journal (my quest chains as trees) is in Matrix.lua, and the quest page a right-click leads to in Detail.lua.
 -- Keys for the main actions: Bindings.xml, set under Keys on the options page.
 
 local ns = select(2, ...)   -- shared with Matrix.lua
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.9.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.10.5", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
 local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
@@ -831,8 +831,10 @@ function dropStop(i)
   elseif wasOn and T and hisArrow and T:IsValidWaypoint(hisArrow) then T:SetCrazyArrow(hisArrow, 15, hisArrow.title) end
 end
 
+local function got(id) return mine[id] or myDone[id] or flagged(id) or C_QuestLog.IsOnQuest(id) end   -- class quests aren't in mine
+
 local function stillNeeded(id)
-  if mine[id] or myDone[id] or flagged(id) then return false end
+  if got(id) then return false end
   if route.own == id then return true end   -- I picked it in the journal: until I have it
   if char.hidden["took:" .. id] or char.hidden["theirs:" .. id] then return false end
   for k, p in pairs(peers) do if (dm == me or k == dm) and (not p.log or p.q[id]) then return true end end
@@ -841,7 +843,7 @@ end
 
 function checkRoute()
   local own = route.own
-  if own and (mine[own] or myDone[own] or flagged(own)) then route.own = nil end   -- got it: from here on it's a quest like any other
+  if own and got(own) then route.own = nil end   -- got it: from here on it's a quest like any other
   for i = #route, 1, -1 do
     local s, T = route[i], tomtom()
     for id in pairs(s.quests) do if not stillNeeded(id) then s.quests[id] = nil end end
@@ -917,7 +919,7 @@ end
 -- The journal's own arrow: where a chain starts. Only for me, and only one at a time: the last one goes when I pick another.
 function ns.canPoint(m) return canPoint({ m = m }) end
 function ns.pointTo(id, spot)
-  if not canPoint(spot) or classOnly[id] then return false end
+  if not canPoint(spot) then return false end   -- class quests too: nobody else sees this one
   route.own = id
   walkTo({ { id = id, spot = spot } }, id)
   local s = stopFor(id)
@@ -1544,7 +1546,7 @@ local COMMANDS = {   -- these do something once, so they have no on and off. sur
     "Opens a big book with your quest chains. Pick one on the left and it shows as a tree: what's done, where you are, what's next and where the chain ends. Class icons show where the others are.",
     "Quests for a profession stay hidden until you learn it.",
     "The chains come from Questie's quest database. Only one person in the group needs Questie: their addon sends the chains to the others.",
-    "The tab at the bottom shows the big chains by zone." } },
+    "The tabs at the bottom show the big chains by zone, with the dungeons, and every class's quests (/qdm classes)." } },
   { word = "zones", page = true, verb = "Open", text = "Chains by zone", tip = {
     "Opens the quest journal on its second tab: the big quest chains, by the zone they start in, with who gives the first quest and where. Good to look at while you fly somewhere.",
     "You need Questie yourself for this page." } },
@@ -2172,6 +2174,7 @@ function command(input)
     update()
   elseif word == "journal" or word == "matrix" then ns.toggleMatrix()
   elseif word == "zones" then ns.toggleMatrix("zones")
+  elseif word == "classes" then ns.toggleMatrix("class")
   elseif word == "menu" then openOptions()
   elseif word == "check" then
     checkNow()
@@ -2306,13 +2309,20 @@ function E.QUEST_LOG_UPDATE()
   elseif C_QuestLog.GetNumQuestLogEntries() > 0 then soon("start", 1.5, start) end
 end
 function E.QUEST_ACCEPTED(id)
-  if not ready or classOnly[id] then return end
+  if not ready then return end
+  if classOnly[id] then return refresh() end   -- only for my own arrow and the class page
   if mine[id] then settle(id) end
   fresh[id], gone[id] = GetTime(), nil
   soon("scan", 0.1, rescan)
 end
-function E.QUEST_REMOVED(id) if ready then lose(id) end end   -- the game says it is gone: no need to look at the log
-function E.QUEST_TURNED_IN(id) turnedIn[id], abandoned[id] = true, nil end
+function E.QUEST_REMOVED(id)   -- the game says it is gone: no need to look at the log
+  if ready then lose(id) end
+  if ready and classOnly[id] then refresh() end
+end
+function E.QUEST_TURNED_IN(id)
+  turnedIn[id], abandoned[id] = true, nil
+  if ready and classOnly[id] then refresh() end
+end
 
 local GROUP_CHANNELS = { PARTY = true, RAID = true, INSTANCE_CHAT = true }
 function E.CHAT_MSG_ADDON(prefix, text, chan, sender)

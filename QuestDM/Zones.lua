@@ -2,11 +2,18 @@
 -- the page itself is in Matrix.lua. Read from QuestieDB while the game runs, none of its data is in this file.
 -- What counts as one chain: all quests that need each other, one way or another. A quest that only sends you somewhere (a breadcrumb,
 -- it can be skipped) doesn't tie two chains together: it's the lead of the second one.
+-- Dungeons and raids are listed apart from the zones, each with its quests and all that's needed before them. Class quests have a page of
+-- their own, class by class.
 local ns = select(2, ...)   -- filled by QuestDM.lua
 
 local BIG = 4             -- quests on the longest way, from here on it's a big chain
 local MOST_DROP = 60      -- what drops an item: enough to see where that is
 local SLICE = 3           -- milliseconds of work at a time, so the game doesn't hitch
+-- areas QuestieDB counts as dungeons: these aren't (battlegrounds and the tram), and these are raids
+local NOT_DUNGEON = { [2597] = true, [3277] = true, [3358] = true, [2257] = true, [2917] = true, [2918] = true }
+local RAIDS = { [1977] = true, [3428] = true, [3429] = true, [2717] = true, [2677] = true, [2159] = true, [3456] = true }
+local CLASSES = { { "WARRIOR", 1 }, { "PALADIN", 2 }, { "HUNTER", 3 }, { "ROGUE", 4 }, { "PRIEST", 5 }, { "SHAMAN", 7 }, { "MAGE", 8 },
+  { "WARLOCK", 9 }, { "DRUID", 11 } }   -- and the game's number for each
 
 local EMPTY = {}
 local function global(name) return rawget(_G, name) end   -- for things that may not exist
@@ -207,9 +214,79 @@ end
 function ns.questSpot(env, id) return call(spotOf, env, id) end
 
 ---------------------------------------------------------------------------------------------------
+-- what a quest asks for
+---------------------------------------------------------------------------------------------------
+local function whole(at, area)   -- the wings of a dungeon have numbers of their own (Dire Maul): they're one dungeon
+  local up = area and at.parent[area]
+  return up and at.dungeon[up] and up or area
+end
+
+-- The one dungeon where everything it asks for is, or nil. Nothing is guessed: a single thing that's also elsewhere, can be bought, or
+-- has no known place, and the answer is nil.
+local function onlyIn(env, at, id)
+  local lib, where, bad = env.lib, nil, false
+  local function places(spawns)
+    if type(spawns) ~= "table" or not next(spawns) then bad = true return end
+    for area in pairs(spawns) do
+      local z, inside = zoneOf(at, area)
+      z = whole(at, z)
+      if not inside or NOT_DUNGEON[z] or where and where ~= z then bad = true else where = z end
+    end
+  end
+  local function each(list, kind)   -- { { ID, text }, ... }
+    for _, x in pairs(type(list) == "table" and list or EMPTY) do places(read(lib, kind, "spawns", type(x) == "table" and x[1])) end
+  end
+  local function some(v) return type(v) == "table" and next(v) ~= nil end
+  local want = env.get("objectives", id)
+  want = type(want) == "table" and want or EMPTY
+  if some(want[4]) or some(want[6]) then return nil end   -- reputation and spells aren't in any one place
+  each(want[1], "Npc")
+  each(want[2], "Object")
+  for _, x in pairs(type(want[5]) == "table" and want[5] or EMPTY) do   -- any of these creatures counts
+    for _, who in pairs(type(x) == "table" and type(x[1]) == "table" and x[1] or EMPTY) do places(read(lib, "Npc", "spawns", who)) end
+  end
+  local given = env.number("sourceItemId", id)   -- what the giver hands me isn't something to go and get
+  for _, x in pairs(type(want[3]) == "table" and want[3] or EMPTY) do
+    local item = type(x) == "table" and x[1]
+    if item ~= given then
+      if some(read(lib, "Item", "vendors", item)) or some(read(lib, "Item", "itemDrops", item)) then return nil end
+      local found = 0
+      for field, kind in pairs({ npcDrops = "Npc", objectDrops = "Object" }) do
+        local list = read(lib, "Item", field, item)
+        for _, who in pairs(type(list) == "table" and list or EMPTY) do
+          found = found + 1
+          if found > MOST_DROP then return nil end   -- dropped all over
+          places(read(lib, kind, "spawns", who))
+        end
+      end
+      if found == 0 then bad = true end
+    end
+  end
+  local go = env.get("triggerEnd", id)   -- a place to go to
+  if type(go) == "table" then places(go[2]) end
+  if bad then return nil end
+  return where
+end
+
+---------------------------------------------------------------------------------------------------
 -- the chains
 ---------------------------------------------------------------------------------------------------
 local AGAIN = { 4096, 32768, 65536 }   -- daily, weekly, monthly
+local function once(number, id)   -- not one that can be done again and again
+  if number("specialFlags", id) % 2 == 1 then return false end   -- 1 = repeatable
+  local flags = number("questFlags", id)
+  for _, b in ipairs(AGAIN) do if math.floor(flags / b) % 2 == 1 then return false end end
+  return true
+end
+-- does a only send you to b, so that it can be skipped? links = what comes before what
+local function onlySends(env, links, a, b)
+  if (links[b] or EMPTY)[a] ~= "soft" then return false end
+  if env.number("breadcrumbForQuestId", a) == b then return true end
+  local list = env.get("breadcrumbs", b)
+  for _, x in pairs(type(list) == "table" and list or EMPTY) do if x == a then return true end end
+  return false
+end
+
 local function find(env, pause)
   local index, at = env.index, readPlaces(env.lib)
   local number, level = env.number, index.level
@@ -222,22 +299,11 @@ local function find(env, pause)
   local known = {}
   local function counts(id)   -- something we can do, and only once
     if known[id] == nil then
-      local ok = level[id] ~= nil and not index.class[id] and env.fits(id) and number("specialFlags", id) % 2 == 0   -- 1 = repeatable
-      if ok then
-        local flags = number("questFlags", id)
-        for _, b in ipairs(AGAIN) do if math.floor(flags / b) % 2 == 1 then ok = false end end
-      end
-      known[id] = ok and true or false
+      known[id] = level[id] ~= nil and not index.class[id] and env.fits(id) and once(number, id) and true or false
     end
     return known[id]
   end
-  local function sends(a, b)   -- a only sends you to b and can be skipped
-    if (index.before[b] or EMPTY)[a] ~= "soft" then return false end
-    if number("breadcrumbForQuestId", a) == b then return true end
-    local list = env.get("breadcrumbs", b)
-    for _, x in pairs(type(list) == "table" and list or EMPTY) do if x == a then return true end end
-    return false
-  end
+  local function sends(a, b) return onlySends(env, index.before, a, b) end
   local function step(a, b)   -- b really comes after a in the same chain
     local why = (index.before[b] or EMPTY)[a]
     if why == "soft" then return number("nextQuestInChain", a) == b and not sends(a, b) end
@@ -327,7 +393,33 @@ local function find(env, pause)
     return out
   end
 
-  local zones = {}
+  local function leadOf(set, start)   -- a quest that only sends you to the start
+    local lead
+    for x in pairs(index.before[start] or EMPTY) do
+      if sends(x, start) and counts(x) and not set[x] and (not lead or lower(x, lead)) then lead = x end
+    end
+    return lead
+  end
+  local function range(set)   -- levels, and whether it's all holidays and world events
+    local low, high, event = nil, 0, true
+    for id in pairs(set) do
+      local l = level[id] or 0
+      if l > 0 then low, high = math.min(low or l, l), math.max(high, l) end
+      -- Holidays and world events aren't filed under a zone but under a number below 0 of their own. Professions too, those stay.
+      if number("zoneOrSort", id) >= 0 or index.skill[id] then event = false end
+    end
+    return low or 0, high, event
+  end
+  local function inOrder(set)
+    for id in pairs(set) do place(id) end
+    return sorted(set, function(a, b) if rank[a] ~= rank[b] then return rank[a] < rank[b] end return lower(a, b) end)
+  end
+  local function dungeon(area)
+    area = whole(at, area)
+    return area and at.dungeon[area] and not NOT_DUNGEON[area] and area or nil
+  end
+
+  local zones, begins = {}, {}   -- begins[dungeon] = the big chains that start in it
   local function add(set)
     local off = {}   -- at the end of a chain, one that only sends you to another chain isn't part of it
     for id in pairs(set) do
@@ -341,30 +433,27 @@ local function find(env, pause)
     local left, goal = measure(set)
     local start, steps = first(set, left)
     if steps < BIG then return end
-    local low, high, event = nil, 0, true
-    for id in pairs(set) do
-      local l = level[id] or 0
-      if l > 0 then low, high = math.min(low or l, l), math.max(high, l) end
-      -- Holidays and world events aren't filed under a zone but under a number below 0 of their own. Professions too, those stay.
-      if number("zoneOrSort", id) >= 0 or index.skill[id] then event = false end
-    end
+    local low, high, event = range(set)
     if event then return end
     local spot = ns.questSpot(env, start)
     local zone = spot and spot.zone
     local name = nameOf(at, zone)
     if not name then return end
-    local lead
-    for x in pairs(index.before[start] or EMPTY) do
-      if sends(x, start) and counts(x) and not set[x] and (not lead or lower(x, lead)) then lead = x end
-    end
+    local lead = leadOf(set, start)
     goal = goal[start]
     local ends = zoneOf(at, number("zoneOrSort", goal))
-    for id in pairs(set) do place(id) end
+    local e = { start = start, lead = lead, goal = goal, steps = steps, low = low, high = high, ends = ends ~= zone and nameOf(at, ends) or nil,
+      ids = inOrder(set) }
+    local home = dungeon(zone)
+    if home then   -- starts in a dungeon: whole in that one's list
+      begins[home] = begins[home] or {}
+      table.insert(begins[home], { entry = e, set = set })
+      return
+    end
     local z = zones[zone] or { id = zone, name = name, chains = {}, near = at.dungeon[zone] and nameOf(at, positive(at.dungeon[zone][3])) }
     if not zones[zone] then z.continent, z.land = landOf(at, zone) end
     zones[zone] = z
-    z.chains[#z.chains + 1] = { start = start, lead = lead, goal = goal, steps = steps, low = low or 0, high = high, ends = ends ~= zone and nameOf(at, ends) or nil,
-      ids = sorted(set, function(a, b) if rank[a] ~= rank[b] then return rank[a] < rank[b] end return lower(a, b) end) }
+    z.chains[#z.chains + 1] = e
   end
 
   local seen = {}
@@ -386,40 +475,226 @@ local function find(env, pause)
     pause()
   end
 
-  local out = {}
   local function order(a, b)
     if a.low ~= b.low then return a.low < b.low end
     if a.high ~= b.high then return a.high < b.high end
     return (a.start or a.id) < (b.start or b.id)
   end
-  for _, z in pairs(zones) do
-    table.sort(z.chains, order)
-    z.low, z.high = 0, 0
-    for _, c in ipairs(z.chains) do
-      if c.low > 0 then z.low = z.low > 0 and math.min(z.low, c.low) or c.low end
-      z.high = math.max(z.high, c.high)
+  local function finish(list)
+    local out = {}
+    for _, z in pairs(list) do
+      table.sort(z.chains, order)
+      z.low, z.high = 0, 0
+      for _, c in ipairs(z.chains) do
+        if c.low > 0 then z.low = z.low > 0 and math.min(z.low, c.low) or c.low end
+        z.high = math.max(z.high, c.high)
+      end
+      out[#out + 1] = z
     end
-    out[#out + 1] = z
+    table.sort(out, function(a, b)
+      if (a.raid or false) ~= (b.raid or false) then return b.raid or false end   -- raids after the dungeons
+      return order(a, b)
+    end)
+    return out
   end
-  table.sort(out, order)
+
+  -- Dungeons. A quest is a dungeon's when it's filed under it, picked up inside it, or when what it asks for is only there.
+  local inside = {}   -- [dungeon] = its quests
+  local function join(z, id)
+    if z then inside[z] = inside[z] or {} inside[z][id] = true end
+  end
+  for id in pairs(level) do
+    if counts(id) then
+      local filed = dungeon(zoneOf(at, number("zoneOrSort", id)))
+      local spot = ns.questSpot(env, id)
+      local found = spot and dungeon(spot.zone)
+      join(filed, id)
+      join(found, id)
+      if not (filed or found) then join(dungeon(call(onlyIn, env, at, id)), id) end
+    end
+    pause()
+  end
+
+  -- One entry: quests of the dungeon that belong together, with everything needed before them. What comes after them elsewhere isn't in it,
+  -- unless it's a big chain that starts in here.
+  local function entry(set, mine)
+    local low, high, event = range(set)
+    if event then return nil end
+    local far = {}   -- the longest way to a quest
+    local function depth(id)
+      if not far[id] then
+        far[id] = 1
+        local n = 0
+        for _, x in ipairs(before(id)) do if set[x] then n = math.max(n, depth(x)) end end
+        far[id] = n + 1
+      end
+      return far[id]
+    end
+    local goal
+    for id in pairs(set) do
+      if mine[id] then
+        local n, m = depth(id), goal and depth(goal)
+        if not goal or n > m or n == m and lower(goal, id) then goal = id end
+      end
+    end
+    local start, seen = goal, {}
+    while not seen[start] do   -- back along the longest way
+      seen[start] = true
+      local best
+      for _, x in ipairs(before(start)) do
+        if set[x] and (not best or depth(x) > depth(best) or depth(x) == depth(best) and lower(x, best)) then best = x end
+      end
+      if not best then break end
+      start = best
+    end
+    return { start = start, lead = leadOf(set, start), goal = goal, steps = depth(goal), low = low, high = high, ids = inOrder(set) }
+  end
+
+  local dungeons = {}
+  for z, mine in pairs(inside) do
+    local name = nameOf(at, z)
+    local group, groups = {}, {}   -- quest -> the set it's in
+    for _, id in ipairs(sorted(mine, lower)) do
+      local all, todo, i = { [id] = true }, { id }, 1
+      while todo[i] do
+        for _, x in ipairs(before(todo[i])) do if not all[x] then all[x] = true todo[#todo + 1] = x end end
+        i = i + 1
+      end
+      local set = {}
+      for _, x in ipairs(todo) do
+        local other = group[x]
+        if other and other ~= set then   -- shares a quest: the same one
+          for y in pairs(other) do set[y], group[y] = true, set end
+          groups[other] = nil
+        end
+        set[x], group[x] = true, set
+      end
+      groups[set] = true
+      pause()
+    end
+    local chains = {}
+    for _, b in ipairs(begins[z] or EMPTY) do chains[#chains + 1] = b.entry end
+    for set in pairs(groups) do
+      local part = false   -- of a big chain that's listed whole
+      for _, b in ipairs(begins[z] or EMPTY) do
+        local all = true
+        for id in pairs(set) do if not b.set[id] then all = false break end end
+        part = part or all
+      end
+      if not part then chains[#chains + 1] = entry(set, mine) end
+      pause()
+    end
+    if name and #chains > 0 then
+      dungeons[z] = { id = z, name = name, dungeon = true, raid = RAIDS[z], chains = chains, near = nameOf(at, positive(at.dungeon[z][3])) }
+    end
+  end
+  return finish(zones), finish(dungeons)
+end
+
+---------------------------------------------------------------------------------------------------
+-- class by class
+---------------------------------------------------------------------------------------------------
+-- Every class's quests, those that follow each other together. index.own holds their links, which the rest of the journal leaves out.
+local function findClass(env, pause)
+  local index = env.index
+  local own, level, number = index.own, index.level, env.number
+  local function lower(a, b)
+    local x, y = level[a] or 0, level[b] or 0
+    if x ~= y then return x < y end
+    return a < b
+  end
+  local good, name = {}, {}
+  for id, mask in pairs(own.mask) do
+    local title = env.get("name", id)
+    if mask > 0 and level[id] and type(title) == "string" and title ~= "" and title:sub(1, 1) ~= "<"   -- "<NYI> ..." isn't in the game
+      and once(number, id) and not env.trade(id) then good[id], name[id] = true, title end
+    pause()
+  end
+  local out = {}
+  for _, class in ipairs(CLASSES) do
+    local bit, has, count = 2 ^ (class[2] - 1), {}, 0
+    for id in pairs(good) do
+      if math.floor(own.mask[id] / bit) % 2 == 1 then has[id], count = true, count + 1 end
+    end
+    local function step(a, b)   -- b really comes after a, as for the zones
+      local why = (own.before[b] or EMPTY)[a]
+      if why == "soft" then return number("nextQuestInChain", a) == b and not onlySends(env, own.before, a, b) end
+      return why ~= nil and why ~= "order"
+    end
+    local function twins(a, b)   -- versions of one quest for the same races: one box does for them
+      return (own.only[a] or EMPTY)[b] and name[a] == name[b] and level[a] == level[b] and own.races[a] == own.races[b]
+    end
+    local far = {}
+    local function depth(id)
+      if not far[id] then
+        far[id] = 1
+        local n = 0
+        for x in pairs(own.before[id] or EMPTY) do if has[x] and step(x, id) then n = math.max(n, depth(x)) end end
+        far[id] = n + 1
+      end
+      return far[id]
+    end
+    local function order(a, b)
+      local x, y = depth(a), depth(b)
+      if x ~= y then return x < y end
+      return lower(a, b)
+    end
+    local seen, chains, low, high = {}, {}, nil, 0
+    for _, id in ipairs(sorted(has, lower)) do
+      if not seen[id] then
+        local all, todo, i = { [id] = true }, { id }, 1
+        seen[id] = true
+        local function take(x) if not seen[x] then all[x], seen[x] = true, true todo[#todo + 1] = x end end
+        while todo[i] do
+          local at = todo[i]
+          for x in pairs(own.before[at] or EMPTY) do if has[x] and step(x, at) then take(x) end end
+          for x in pairs(own.after[at] or EMPTY) do if has[x] and step(at, x) then take(x) end end
+          for x in pairs(own.only[at] or EMPTY) do if has[x] and twins(at, x) then take(x) end end
+          i = i + 1
+          pause()
+        end
+        local ids = sorted(all, order)
+        local start, goal, from, to = ids[1], ids[#ids], nil, 0
+        for _, x in ipairs(ids) do
+          local l = level[x] or 0
+          if l > 0 then from, to = math.min(from or l, l), math.max(to, l) end
+        end
+        if from then low, high = math.min(low or from, from), math.max(high, to) end
+        local lead
+        for x in pairs(own.before[start] or EMPTY) do
+          if not all[x] and onlySends(env, own.before, x, start) and level[x] and (not lead or lower(x, lead)) then lead = x end
+        end
+        chains[#chains + 1] = { start = start, lead = lead, goal = goal, steps = depth(goal), low = from or 0, high = to, ids = ids }
+      end
+    end
+    table.sort(chains, function(a, b)
+      if (a.steps > 1) ~= (b.steps > 1) then return a.steps > 1 end   -- chains first, then the single quests
+      if a.low ~= b.low then return a.low < b.low end
+      if a.high ~= b.high then return a.high < b.high end
+      return a.start < b.start
+    end)
+    out[#out + 1] = { id = class[1], class = class[1], number = class[2], chains = chains, quests = count, low = low or 0, high = high }
+  end
   return out
 end
 
--- Calls done(zones) once, a little later: also when something goes wrong, then with nothing.
-function ns.findZones(env, done)
+-- Runs find a slice at a time, then done() once with what it returns: also when something goes wrong, then with nothing.
+local function inSlices(env, find_, done)
   local now, from, count = global("GetTimePreciseSec"), 0, 0
   local function pause()
     count = count + 1
     if now and (now() - from) * 1000 >= SLICE or not now and count >= 20 then coroutine.yield() end
   end
-  local work = coroutine.create(function() return find(env, pause) end)
+  local work = coroutine.create(function() return find_(env, pause) end)
   local function slice()
     from, count = now and now() or 0, 0
-    local ok, zones = coroutine.resume(work)
+    local ok, a, b = coroutine.resume(work)
     if ok and coroutine.status(work) ~= "dead" then return C_Timer.After(0, slice) end
-    done(ok and type(zones) == "table" and zones or {})
+    done(ok and type(a) == "table" and a or {}, ok and type(b) == "table" and b or {})
   end
   C_Timer.After(0, slice)
 end
+function ns.findZones(env, done) inSlices(env, find, done) end   -- done(zones, dungeons)
+function ns.findClasses(env, done) inSlices(env, findClass, done) end   -- done(classes), the nine of them
 
 function ns.zoneOf(lib, area) return zoneOf(readPlaces(lib), area) end   -- the zone or dungeon a subzone is in, and whether it's a dungeon

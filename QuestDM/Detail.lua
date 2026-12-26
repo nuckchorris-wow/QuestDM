@@ -1,18 +1,24 @@
--- Right-click a step in the journal: the quest as its quest giver would show it. Text, objective, rewards, XP and reputation,
--- laid out like the game's own quest window (but its own frames: the game's read the quest that's open with an NPC).
+-- The quest page: the last level of the journal (Matrix.lua puts it there). The quest as its quest giver would show it, with
+-- text, objective, rewards, XP and reputation, on parchment with a bar over each part, like the game's dungeon journal.
+-- Its own frames: the game's quest window reads the quest that's open with an NPC.
 -- The game only has a quest's description for quests in my log or offered to me. Those are remembered in my settings, and
 -- someone in the group who has one sends it to whoever asks: T = who has it, X = the answer in parts.
+-- Rewards are the same: the game only has them for quests in my log or in the quest window, and answers 0 for the rest,
+-- even when it says the quest loaded. So: what I saw before, then other addons (read live, nothing of theirs is kept).
 local ns = select(2, ...)   -- filled by QuestDM.lua and Matrix.lua
 
-local WIDTH, HEIGHT, WIDE, LEFT = 338, 496, 275, 10
+local WIDE, LEFT = 275, 16   -- WIDE = the width of the text, set to the page it's put in
 local MOST_BYTES, MOST_PARTS, PIECE = 3000, 16, 228   -- a message holds 255 with its header
 local MISSING = "The game only shows this text to someone who has the quest or is offered it. It fills in here once you, or someone in your group with Quest DM, has seen it. To see most of them right away, install the addon LibQuestDB."
-local FAILED = "The game didn't send the rewards. Close and right-click again to retry."
+local FAILED = "The game didn't send the rewards. Go back and open the quest again to retry."
+local UNSEEN = "Items from Questie or LibQuestDB. The game only shows them for quests you have."
+local NONE = "No item rewards known."
 
-local D            -- the window
-local shown        -- what's in it: { id, at, loaded, failed, items = { [itemID] = asked for } }
+local D            -- the page
+local shown        -- what's on it: { id, at, loaded, failed, items = { [itemID] = asked for } }
 local spare = {}   -- if the settings aren't there
 local render
+local inWindow = false   -- a quest is offered or being turned in
 
 local function global(name) return rawget(_G, name) end   -- for things that may not exist
 local function secret(v) local f = global("issecretvalue") return f and f(v) or false end
@@ -21,6 +27,8 @@ local function try(f, ...) if type(f) == "function" then return passed(pcall(f, 
 local function api(space, name, ...) local s = global(space) if s then return try(s[name], ...) end end
 local function str(v) if not secret(v) and type(v) == "string" and v ~= "" then return v end end
 local function num(v) if not secret(v) and type(v) == "number" then return v end end
+local function at(t, k) return t[k] end
+local function field(t, k) if type(t) == "table" then return try(at, t, k) end end   -- of another addon's table
 local function now() return try(global("GetTime")) or 0 end
 
 ---------------------------------------------------------------------------------------------------
@@ -79,15 +87,19 @@ local function fromLog(id)   -- description and objective of a quest in my own l
 end
 local function fromJournal(id)   -- the dungeon journal addon keeps the ones it saw too. Only read
   local j = global("ForeverDungeonJournal_NS")
-  if type(j) ~= "table" then return nil end
-  local o, d = try(j.LearnedQuestText, id)
+  local o, d = try(field(j, "LearnedQuestText"), id)
   return str(d), str(o)
 end
 
-local function fromLibrary(id)   -- the addon LibQuestDB has most of them, if it's installed. Only read, nothing of it is kept or sent
+local function libQuestDB()
   local stub = global("LibStub")
-  local lib = stub and try(stub.GetLibrary, stub, "LibQuestDB-1.0", true)
-  local t = type(lib) == "table" and try(lib.GetQuestText, lib, id)
+  local lib = try(field(stub, "GetLibrary"), stub, "LibQuestDB-1.0", true)
+  return type(lib) == "table" and lib or nil
+end
+
+local function fromLibrary(id)   -- the addon LibQuestDB has most of them, if it's installed. Only read, nothing of it is kept or sent
+  local lib = libQuestDB()
+  local t = try(field(lib, "GetQuestText"), lib, id)
   if type(t) ~= "table" then return nil end
   local female = try(global("UnitSex"), "player") == 3
   local words = { N = myName(), C = str(try(global("UnitClass"), "player")), R = str(try(global("UnitRace"), "player")), B = "\n" }
@@ -100,6 +112,76 @@ local function fromLibrary(id)   -- the addon LibQuestDB has most of them, if it
   return fill(t.details), fill(t.objectives)
 end
 
+---------------------------------------------------------------------------------------------------
+-- the rewards as the game has them, and my memory of them
+---------------------------------------------------------------------------------------------------
+local function positive(v) v = num(v) if v and v > 0 then return v end end
+
+local function entry(name, texture, count, quality, usable, itemID)
+  return { name = str(name), texture = not secret(texture) and texture or nil, count = num(count) or 1, quality = num(quality), usable = usable, itemID = positive(itemID) }
+end
+local function listed(n, info, a, b)   -- n rewards; false when one has neither ID nor name yet
+  local list, whole = {}, true
+  for i = 1, n do
+    local e
+    if b then e = entry(try(info, b, i)) else e = entry(try(info, i, a)) end
+    whole = whole and (e.itemID or e.name) and true or false
+    list[i] = e
+  end
+  return list, whole
+end
+
+local function inGame(id)   -- { items = { fixed, choices } or nil, money = or nil, final = that's all there is }, nil = it knows nothing
+  local n = num(try(global("GetNumQuestLogRewards"), id))
+  local c = num(try(global("GetNumQuestLogChoices"), id))
+  if not (n and c) then return nil end
+  local money = num(try(global("GetQuestLogRewardMoney"), id)) or 0
+  local have = global("HaveQuestRewardData")
+  local mine = num(api("C_QuestLog", "GetLogIndexForQuestID", id)) and have and try(have, id) and true or false   -- its zeros count
+  if not (mine or n > 0 or c > 0 or money > 0) then return nil end
+  local fixed, a = listed(n, global("GetQuestLogRewardInfo"), id)
+  local choices, b = listed(c, global("GetQuestLogChoiceInfo"), id)
+  local r = { final = mine and a and b }
+  if a and b and (mine or n + c > 0) then r.items = { fixed, choices } end
+  if mine or money > 0 then r.money = money end
+  return r
+end
+
+local function memory()
+  local db = ns.db or spare
+  db.rewards = db.rewards or {}
+  return db.rewards
+end
+local function flat(list)   -- { itemID, count, ... }, nil when empty; false when an ID is missing
+  local out = {}
+  for _, e in ipairs(list) do
+    if not e.itemID then return nil, false end
+    out[#out + 1], out[#out + 2] = e.itemID, e.count
+  end
+  return out[1] and out or nil, true
+end
+local function remember(id, fixed, choices, money)
+  local i, a = flat(fixed)
+  local c, b = flat(choices)
+  if not (a and b) then return false end
+  memory()[id] = { i = i, c = c, m = positive(money) }
+  return true
+end
+
+local function learnWindow()   -- what the quest window shows: offered, or being turned in
+  local id = positive(try(global("GetQuestID")))
+  local n = num(try(global("GetNumQuestRewards")))
+  local c = num(try(global("GetNumQuestChoices")))
+  if not (id and n and c) then return end
+  local money = num(try(global("GetRewardMoney"))) or 0
+  if n + c == 0 and money <= 0 then return end   -- not "no rewards": it may just not say
+  local info = global("GetQuestItemInfo")
+  if remember(id, listed(n, info, nil, "reward"), (listed(c, info, nil, "choice")), money) and shown and shown.id == id then render() end
+end
+
+---------------------------------------------------------------------------------------------------
+-- learning from the log and the quest window
+---------------------------------------------------------------------------------------------------
 local function keep(id, d, o, over)
   d, o = str(d), str(o)
   if not (id and d) then return end
@@ -108,6 +190,8 @@ local function keep(id, d, o, over)
 end
 
 function ns.learnOffered()   -- a quest is being offered to me
+  inWindow = true
+  learnWindow()
   local id = num(try(global("GetQuestID")))
   if id and id > 0 then keep(id, try(global("GetQuestText")), try(global("GetObjectiveText")), true) end
 end
@@ -119,7 +203,13 @@ local function learn(from)   -- my log, a few milliseconds at a time
   local t = store(locale())
   while i <= n do
     local q = api("C_QuestLog", "GetInfo", i)
-    if q and not q.isHeader and num(q.questID) and q.questID > 0 and not t[q.questID] then keep(q.questID, try(global("GetQuestLogQuestText"), i)) end
+    if q and not q.isHeader and num(q.questID) and q.questID > 0 then
+      if not t[q.questID] then keep(q.questID, try(global("GetQuestLogQuestText"), i)) end
+      if not memory()[q.questID] then
+        local r = inGame(q.questID)
+        if r and r.final then remember(q.questID, r.items[1], r.items[2], r.money) end
+      end
+    end
     i = i + 1
     if start and i <= n and (clock() - start) * 1000 >= 3 then return C_Timer.After(0, function() learn(i) end) end
   end
@@ -253,36 +343,171 @@ local function ask(id)
 end
 
 ---------------------------------------------------------------------------------------------------
--- the rewards, as the game knows them
+-- the rewards of any quest: the game, my memory, the dungeon journal, LibQuestDB, QuestieDB
 ---------------------------------------------------------------------------------------------------
-local function known(id)   -- the game says so, or it answered my request: it may say no for a quest without item rewards
+local function known(id)   -- the game has answered: it says so, or it answered my request. Not that it has the rewards
   if shown and shown.id == id and shown.loaded then return true end
   local f = global("HaveQuestRewardData")
   return f and try(f, id) and true or false
 end
 
-local function item(kind, i, id)   -- kind = "Reward" or "Choice"
-  local name, texture, count, quality, usable, itemID = try(global("GetQuestLog" .. kind .. "Info"), i, id)
-  local e = { name = str(name), texture = not secret(texture) and texture or nil, count = num(count) or 1, quality = num(quality), usable = usable, itemID = num(itemID) }
+local function byID(itemID, count) return { itemID = itemID, count = positive(count) or 1 } end
+local function set(fixed, choices) if fixed[1] or choices[1] then return { fixed, choices } end end
+local function add(to, list, id, count)   -- the entries of another addon's list, keyed by id and count
+  for _, x in ipairs(type(list) == "table" and list or {}) do
+    local item = type(x) == "table" and positive(x[id])
+    if item then to[#to + 1] = byID(item, x[count]) end
+  end
+  return to
+end
+
+-- each of these gives: items = { fixed, choices } or nil, money or nil
+local function fromMemory(id)
+  local t = memory()[id]
+  if type(t) ~= "table" then return end
+  local function read(flatList)
+    local out = {}
+    for i = 1, type(flatList) == "table" and #flatList or 0, 2 do
+      if positive(flatList[i]) then out[#out + 1] = byID(flatList[i], flatList[i + 1]) end
+    end
+    return out
+  end
+  return set(read(t.i), read(t.c)), positive(t.m)
+end
+
+local dungeons   -- the dungeon journal addon's quests by ID, made on the first quest page
+local function hasItems(q) return type(q.rewardItems) == "table" and q.rewardItems[1] ~= nil end
+local function indexDungeons(db)
+  local out = {}
+  for _, d in pairs(db) do
+    for _, q in pairs(type(d) == "table" and type(d.quests) == "table" and d.quests or {}) do
+      local id = type(q) == "table" and positive(q.id)
+      if id and (not out[id] or hasItems(q) and not hasItems(out[id])) then out[id] = q end
+    end
+  end
+  return out
+end
+local function summaryMoney(s)   -- "1g 57s 50c  \226\128\162  Ironforge +100": the part before the bullet, unless it's reputation
+  s = str(s)
+  if not s then return end
+  s = s:gsub("^%s*[%d,%.]+%s*XP%s*\226\128\162", "")
+  local part = s:match("^(.-)\226\128\162") or s
+  local worth, sum = { g = 10000, s = 100, c = 1 }, 0
+  local rest = part:gsub("(%d+)%s*([gsc])%f[%A]", function(n, unit) sum = sum + n * worth[unit] return "" end)
+  if rest:match("^%s*$") and sum > 0 then return sum end
+end
+local function fromDungeons(id)   -- entries are { itemID, name, quality, count }
+  local j = global("ForeverDungeonJournal_NS")
+  if type(j) ~= "table" then return end
+  if not dungeons and type(j.DB) == "table" then dungeons = try(indexDungeons, j.DB) end
+  local q = dungeons and dungeons[id]
+  local fixed, choices, money = {}, {}, nil
+  if q then
+    local list = add({}, q.rewardItems, 1, 4)
+    if q.rewardChoice and #list > 1 then choices = list else fixed = list end
+    add(fixed, q.additionalRewardItems, 1, 4)
+    money = summaryMoney(q.rewardSummary)
+  end
+  local more = type(j.PREREQ_REWARD_ITEMS_FALLBACK) == "table" and j.PREREQ_REWARD_ITEMS_FALLBACK[id]
+  if not (fixed[1] or choices[1]) and type(more) == "table" then
+    add(more.choice and choices or fixed, more.items, 1, 4)
+    add(fixed, more.also, 1, 4)
+  end
+  local coins = type(j.PREREQ_REWARD_MONEY_FALLBACK) == "table" and positive(j.PREREQ_REWARD_MONEY_FALLBACK[id])
+  return set(fixed, choices), money or coins or nil
+end
+
+local function fromRewardDB(id)   -- LibQuestDB. Third answer: paid on top at the level cap
+  local lib = libQuestDB()
+  local t = try(field(lib, "GetRewards"), lib, id)
+  if type(t) ~= "table" then return end
+  return set(add({}, t.items, "id", "count"), add({}, t.choices, "id", "count")), positive(t.money), positive(t.moneyMaxLevel)
+end
+
+-- QuestieDB only says which quests reward an item. Turned round once, a few milliseconds at a time
+local questItems, turning   -- questID -> { itemID, ... }
+local function itemReader()
+  local lib = ns.questieLib()
+  local all, of = lib.Item.GetAllIds, lib.Item.questRewards
+  if type(all) == "function" and type(of) == "function" then return all, of end
+end
+local function turnItems()
+  if questItems or turning then return end
+  local all, of = try(itemReader)
+  if not all then return end
+  turning = true
+  local out, ids, i = {}, nil, 1
+  local function step()
+    local clock = global("GetTimePreciseSec")
+    local start, done = clock and clock(), 0
+    if not ids then
+      ids = try(all)
+      if type(ids) ~= "table" then ids = {} end
+      return C_Timer.After(0, step)
+    end
+    while i <= #ids do
+      local item = ids[i]
+      local quests = try(of, item)
+      if type(quests) == "table" then
+        for _, q in pairs(quests) do
+          if positive(q) and positive(item) then
+            out[q] = out[q] or {}
+            out[q][#out[q] + 1] = item
+          end
+        end
+      end
+      i, done = i + 1, done + 1
+      if i <= #ids and (start and (clock() - start) * 1000 >= 3 or not start and done >= 500) then return C_Timer.After(0, step) end
+    end
+    questItems, turning = out, false
+    if shown then render() end
+  end
+  C_Timer.After(0, step)
+end
+
+local function fill(e)   -- name, quality and icon of an item, asked for if the game doesn't have it yet
   if e.itemID and (not e.name or not e.quality or e.quality < 0) then
     local n, _, q, _, _, _, _, _, _, t = api("C_Item", "GetItemInfo", e.itemID)
     if str(n) then e.name, e.quality, e.texture = n, num(q), e.texture or t
     else
       e.quality = nil
+      e.texture = e.texture or num(api("C_Item", "GetItemIconByID", e.itemID))
       if not shown.items[e.itemID] then shown.items[e.itemID] = true api("C_Item", "RequestLoadItemDataByID", e.itemID) end
     end
   end
   return e
 end
 
-local function rewards(id)   -- nil = not known (yet)
-  local n = num(try(global("GetNumQuestLogRewards"), id))
-  local c = num(try(global("GetNumQuestLogChoices"), id))
-  if not (n and c and known(id)) then return nil end
-  local r = { choices = {}, items = {}, spells = {}, currencies = {} }
-  for i = 1, c do r.choices[i] = item("Choice", i, id) end
-  for i = 1, n do r.items[i] = item("Reward", i, id) end
-  r.money, r.xp = num(try(global("GetQuestLogRewardMoney"), id)) or 0, num((try(global("GetQuestLogRewardXP"), id))) or 0
+local function rewards(id)   -- items and money each from the first that has them
+  local g = inGame(id)
+  local r = { choices = {}, items = {}, other = {}, spells = {}, currencies = {}, final = g and g.final or false }
+  local items, money, from, moneyFrom, cap
+  if g then items, money, from, moneyFrom = g.items, g.money, g.items and 1, g.money and 1 end
+  if r.final then remember(id, items[1], items[2], money)
+  else
+    for n, source in ipairs({ fromMemory, fromDungeons, fromRewardDB }) do
+      if items and money then break end
+      local i, m, top = try(source, id)
+      if i and not items then items, from = i, n + 1 end
+      if m and not money then money, moneyFrom = m, n + 1 end
+      cap = top
+    end
+  end
+  if items then r.items, r.choices = items[1], items[2] end
+  if not r.final and (not from or from == 4) then
+    local seen = {}
+    for _, list in ipairs({ r.items, r.choices }) do for _, e in ipairs(list) do seen[e.itemID or 0] = true end end
+    for _, item in ipairs(questItems and questItems[id] or {}) do
+      if not seen[item] then r.other[#r.other + 1] = byID(item) end
+    end
+    r.building = turning
+  end
+  for _, list in ipairs({ r.items, r.choices, r.other }) do for _, e in ipairs(list) do fill(e) end end
+  r.otherTitle = from == 4 and "Other possible rewards:" or "Possible rewards:"
+  r.unseen = (not from or from >= 4) and #r.items + #r.choices + #r.other > 0
+  r.money = money or 0
+  if not r.final and (not moneyFrom or moneyFrom == 4) then r.cap = cap end
+  r.xp = num((try(global("GetQuestLogRewardXP"), id))) or 0
   for _, spell in ipairs(api("C_QuestInfoSystem", "GetQuestRewardSpells", id) or {}) do
     local s = num(spell) and api("C_QuestInfoSystem", "GetQuestRewardSpellInfo", id, spell)
     if s and str(s.name) then r.spells[#r.spells + 1] = { name = s.name, texture = s.texture, count = 1, spellID = spell } end
@@ -350,7 +575,7 @@ local function words(font, text, gap, colour, x, width)
   used[font] = i
   local s = pool[i]
   if not s then
-    s = D.content:CreateFontString(nil, "ARTWORK", font)
+    s = D.content:CreateFontString(nil, "OVERLAY", font)
     s:SetJustifyH("LEFT")
     s:SetWordWrap(true)
     pool[i] = s
@@ -372,6 +597,25 @@ local function beside(s, font, text, colour)   -- on the same line, after s
   t:SetPoint("LEFT", s, "LEFT", s:GetUnboundedStringWidth() + 15, 0)
   y = top
   return t
+end
+
+local function heading(title, gap)   -- a part of the page starts: its name on a bar
+  local top = y + gap
+  used.bar = (used.bar or 0) + 1
+  local bar = D.bars[used.bar]
+  if not bar then
+    bar = D.content:CreateTexture(nil, "BORDER")
+    bar:SetTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    bar:SetVertexColor(.3, .18, .08)
+    D.bars[used.bar] = bar
+  end
+  bar:ClearAllPoints()
+  bar:SetPoint("TOPLEFT", D.content, "TOPLEFT", LEFT - 8, -top)
+  bar:SetSize(WIDE + 16, 22)
+  bar:Show()
+  y = top
+  words("GameFontNormal", title, 5)
+  y = top + 22
 end
 
 local function grid(list, gap)   -- two per row
@@ -408,14 +652,15 @@ function render()
   local id = shown.id
   local q = ns.questInfo(id)
   local c, atlas = colours()
-  D.bg:SetAtlas(atlas, true)
-  D:SetTitle(q.from or q.title)
+  D.bg:SetAtlas(atlas)
   y, used, buttons = 10, {}, 0
   for _, pool in pairs(D.strings) do for _, s in ipairs(pool) do s:Hide() end end
   for _, b in ipairs(D.buttons) do b:Hide() end
+  for _, b in ipairs(D.bars) do b:Hide() end
 
   words("QuestTitleFont", q.title, 0, c.title)
   if q.level > 0 then words("QuestFontNormalSmall", "Level " .. q.level .. (q.need > 0 and " (from " .. q.need .. ")" or ""), 3, c.gray) end
+  if q.from then words("QuestFontNormalSmall", "From " .. q.from, 2, c.gray) end
   local d, o, index = fromLog(id)
   local saved = store(locale())[id]
   local jd, jo
@@ -426,12 +671,13 @@ function render()
   end
   d = d or saved and reveal(saved.d) or jd
   o = o or saved and reveal(saved.o) or jo or q.objective
-  if d then words("QuestFont", d, 7, c.text) else words("QuestFontNormalSmall", MISSING, 7, c.gray) end
+  heading(said("QUEST_DESCRIPTION", "Description"), 12)
+  if d then words("QuestFont", d, 8, c.text) else words("QuestFontNormalSmall", MISSING, 8, c.gray) end
 
   local progress = index and api("C_QuestLog", "GetQuestObjectives", id) or {}
   if o or #progress > 0 then
-    words("QuestTitleFont", said("QUEST_OBJECTIVES", "Quest Objectives"), 15, c.title)
-    if o then words("QuestFont", o, 5, c.text) end
+    heading(said("QUEST_OBJECTIVES", "Quest Objectives"), 14)
+    if o then words("QuestFont", o, 8, c.text) end
     local gap = 8
     for _, x in ipairs(progress) do
       if str(x.text) then words("QuestFontNormalSmall", "- " .. x.text, gap, x.finished and c.gray or c.text) gap = 2 end
@@ -440,156 +686,117 @@ function render()
   if q.to then words("QuestFont", "Turn in to " .. q.to, 10, c.text) end
 
   local r = rewards(id)
-  local xp = r and r.xp > 0 and r.xp or q.xp
+  local xp = r.xp > 0 and r.xp or q.xp
   local rep = {}
   for _, x in ipairs(q.rep) do
     local name = faction(x[1])
     local n = x[2] < 0 and math.ceil(x[2]) or math.floor(x[2])   -- the other cities get a share, such as 12.5
     if name and n ~= 0 then rep[#rep + 1] = { (n > 0 and "+" or "") .. n .. " " .. name, n < 0 } end
   end
-  local fixed = r and (#r.items > 0 or #r.spells > 0 or r.money > 0)
-  if not r or fixed or #r.choices > 0 or #r.currencies > 0 or (xp or 0) > 0 or #rep > 0 then
-    words("QuestTitleFont", said("QUEST_REWARDS", "Rewards"), 15, c.title)
-    if not r then words("QuestFont", shown.failed and FAILED or "Loading...", 5, c.text) end
-    if r and #r.choices > 0 then
+  local most = num(try(global("GetMaxPlayerLevel")))
+  local capped = most and most > 0 and (num(try(global("UnitLevel"), "player")) or 0) >= most
+  local cap = capped and r.cap
+  local nothing = #r.items + #r.choices + #r.other == 0 and r.money <= 0 and not cap
+  local empty = nothing and #r.spells + #r.currencies == 0
+  local status
+  if empty and not r.final then
+    if r.building or not (known(id) or shown.failed) then status = "Loading..." elseif shown.failed then status = FAILED end
+  end
+  local none = nothing and not (status or r.final or r.building)
+  local fixed = #r.items > 0 or #r.spells > 0 or r.money > 0
+  if status or none or not empty or (xp or 0) > 0 or #rep > 0 then
+    heading(said("QUEST_REWARDS", "Rewards"), 14)
+    if status then words("QuestFont", status, 8, c.text) end
+    if #r.choices > 0 then
       words("QuestFont", #r.choices == 1 and said("REWARD_ITEMS_ONLY", "You will receive:") or said("REWARD_CHOICES", "You will be able to choose one of these rewards:"), 5, c.text)
       grid(r.choices, 5)
     end
-    if fixed or (xp or 0) > 0 then
-      local also = r and (#r.choices > 0)
-      words("QuestFont", also and said("REWARD_ITEMS", "You will also receive:") or said("REWARD_ITEMS_ONLY", "You will receive:"), 5, c.text)
+    if fixed or (xp or 0) > 0 or cap then
+      words("QuestFont", #r.choices > 0 and said("REWARD_ITEMS", "You will also receive:") or said("REWARD_ITEMS_ONLY", "You will receive:"), 5, c.text)
     end
-    if r then
-      grid(r.items, #r.items > 0 and 5 or 0)
-      grid(r.spells, #r.spells > 0 and (#r.items > 0 and 2 or 5) or 0)
-      if r.money > 0 then words("QuestFont", api("C_CurrencyInfo", "GetCoinTextureString", r.money) or r.money .. " copper", 5, c.text) end
-    end
+    grid(r.items, #r.items > 0 and 5 or 0)
+    grid(r.spells, #r.spells > 0 and (#r.items > 0 and 2 or 5) or 0)
+    local function coins(n) return api("C_CurrencyInfo", "GetCoinTextureString", n) or n .. " copper" end
+    if r.money > 0 then words("QuestFont", coins(r.money), 5, c.text) end
     if (xp or 0) > 0 then
       local s = words("QuestFont", said("EXPERIENCE_COLON", "Experience:"), 5, c.text, LEFT, 100)
       local v = beside(s, "NumberFontNormalLarge", tostring(xp), { 1, 1, 1 })
-      local most = num(try(global("GetMaxPlayerLevel")))
-      if most and most > 0 and (num(try(global("UnitLevel"), "player")) or 0) >= most then
-        beside(v, "QuestFontNormalSmall", "(none at level " .. most .. ")", c.gray)
-      end
+      if capped then beside(v, "QuestFontNormalSmall", "(none at level " .. most .. ")", c.gray) end
     end
+    if cap then words("QuestFont", "+ " .. coins(cap) .. " instead of the experience", 5, c.text) end
     local gap = 6
     for _, x in ipairs(rep) do words("QuestFont", x[1], gap, x[2] and c.bad or c.text) gap = 2 end
-    if r then grid(r.currencies, #r.currencies > 0 and 6 or 0) end
+    grid(r.currencies, #r.currencies > 0 and 6 or 0)
+    if #r.other > 0 then
+      words("QuestFont", r.otherTitle, 8, c.text)
+      grid(r.other, 5)
+    end
+    if none then words("QuestFontNormalSmall", NONE, 6, c.gray) end
+    if r.unseen then words("QuestFontNormalSmall", UNSEEN, 6, c.gray) end
   end
-  D.content:SetSize(300, y + 20)
+  D.content:SetSize(D.wide, y + 20)
   if over and over:IsShown() then tip(over) end
 end
 
 ---------------------------------------------------------------------------------------------------
--- the window
+-- on its page in the journal
 ---------------------------------------------------------------------------------------------------
-local function specials(with)   -- Esc closes this one first: the journal is off the list while it's up
-  local list = global("UISpecialFrames")
-  if type(list) ~= "table" then return end
-  local there = false
-  for i = #list, 1, -1 do
-    if list[i] == "QuestDMMatrix" then
-      if with then there = true else table.remove(list, i) end
-    end
-  end
-  if with and not there and ns.journal and ns.journal() then table.insert(list, "QuestDMMatrix") end
-end
-
-local function place()   -- right of the journal, else left of it: the screen clamps it, so at worst it covers some of the list
-  local W = ns.journal and ns.journal()
-  D:ClearAllPoints()
-  if not W then D:SetPoint("CENTER", UIParent, "CENTER", 0, 0) return end
-  local k = W:GetScale()
-  D:SetScale(k)
-  local right = W:GetRight()
-  if right and (right + WIDTH + 4) * k <= UIParent:GetWidth() then D:SetPoint("TOPLEFT", W, "TOPRIGHT", 4, 0)
-  else D:SetPoint("TOPRIGHT", W, "TOPLEFT", -4, 0) end
-end
-
-local function build()
-  D = CreateFrame("Frame", "QuestDMDetail", UIParent, "ButtonFrameTemplate")
-  D:Hide()
-  local list = global("UISpecialFrames")
-  if type(list) == "table" then table.insert(list, "QuestDMDetail") end
-  D:SetSize(WIDTH, HEIGHT)
-  D:SetFrameStrata("DIALOG")   -- above the journal
-  D:SetToplevel(true)
-  D:SetClampedToScreen(true)
-  D:SetMovable(true)
-  D:EnableMouse(true)
-  D:SetPortraitToAsset("Interface\\QuestFrame\\UI-QuestLog-BookIcon")
-  D.CloseButton:SetScript("OnClick", function() D:Hide() end)
-  local grip = CreateFrame("Frame", nil, D)
-  grip:SetPoint("TOPLEFT", D, "TOPLEFT", 58, 0)
-  grip:SetPoint("TOPRIGHT", D, "TOPRIGHT", -26, 0)
-  grip:SetHeight(24)
-  grip:EnableMouse(true)
-  grip:RegisterForDrag("LeftButton")
-  grip:SetScript("OnDragStart", function() D.moved = true D:StartMoving() end)
-  grip:SetScript("OnDragStop", function() D:StopMovingOrSizing() D:SetUserPlaced(false) end)
-  local page = CreateFrame("Frame", nil, D)
-  page:SetAllPoints(D)
-  D.bg = page:CreateTexture(nil, "BACKGROUND")
-  D.bg:SetPoint("TOPLEFT", page, "TOPLEFT", 7, -62)
-  D.scroll = CreateFrame("ScrollFrame", nil, page, "ScrollFrameTemplate")
-  D.scroll:SetSize(300, 403)
-  D.scroll:SetPoint("TOPLEFT", D, "TOPLEFT", 5, -65)
+local function build(parent)
+  local wide, high = parent:GetWidth(), parent:GetHeight()
+  D = CreateFrame("Frame", nil, parent)
+  D:SetAllPoints(parent)
+  D.wide = wide - 30   -- the scroll bar is on the right
+  WIDE = D.wide - 2 * LEFT
+  D.bg = D:CreateTexture(nil, "BACKGROUND")
+  D.bg:SetPoint("TOPLEFT", D, "TOPLEFT", 0, 0)
+  D.bg:SetPoint("BOTTOMRIGHT", D, "BOTTOMRIGHT", -22, 0)
+  D.scroll = CreateFrame("ScrollFrame", nil, D, "ScrollFrameTemplate")
+  D.scroll:SetSize(D.wide, high - 12)
+  D.scroll:SetPoint("TOPLEFT", D, "TOPLEFT", 4, -6)
   local bar = D.scroll.ScrollBar
-  if bar then   -- where the quest window has it
+  if bar then   -- where the game's quest window has it
     bar:ClearAllPoints()
     bar:SetPoint("TOPLEFT", D.scroll, "TOPRIGHT", 9, -2)
     bar:SetPoint("BOTTOMLEFT", D.scroll, "BOTTOMRIGHT", 9, 2)
   end
   D.content = CreateFrame("Frame", nil, D.scroll)
-  D.content:SetSize(300, 403)
+  D.content:SetSize(D.wide, high - 12)
   D.scroll:SetScrollChild(D.content)
-  D.strings, D.buttons = {}, {}
-  local close = CreateFrame("Button", nil, D, "UIPanelButtonTemplate")
-  close:SetSize(78, 22)
-  close:SetPoint("BOTTOMRIGHT", D, "BOTTOMRIGHT", -6, 4)
-  close:SetText(said("CLOSE", "Close"))
-  close:SetScript("OnClick", function() D:Hide() end)
-  D.close = close
-  D:SetScript("OnShow", function() specials(false) end)
-  D:SetScript("OnHide", function()
-    if D:IsShown() then return end   -- only the whole screen was hidden
-    shown = nil
-    if over then untip() end
-    C_Timer.After(0, function() if not D:IsShown() then specials(true) end end)   -- later, or the same Esc would close the journal too
-  end)
+  D.strings, D.buttons, D.bars = {}, {}, {}
 end
 
-function ns.detail(id)   -- right-click: open it, swap to another quest, or close the one that's up
-  if D and D:IsShown() and shown and shown.id == id then D:Hide() return end
-  if not D then build() end
+function ns.detail(parent, id, quiet)   -- show a quest there. The one that's up already stays as it is. quiet: don't ask the group
+  if not D then build(parent) end
+  if shown and shown.id == id and D:IsShown() then return end
   local this = { id = id, items = {} }
   shown = this
   api("C_QuestLog", "RequestLoadQuestByID", id)
   C_Timer.After(3, function()
     if shown == this and not known(id) then this.failed = true render() end
   end)
-  if not D:IsShown() then
-    D.moved = nil
-    place()
-    D:Show()
-    specials(false)
-  end
-  D:Raise()
+  turnItems()
+  D:Show()
   render()
   D.scroll:SetVerticalScroll(0)
-  ask(id)
+  if not quiet then ask(id) end
 end
-function ns.detailClose() if D then D:Hide() end end
-function ns.detailFollow()   -- the journal changed its size or place
-  if not (D and D:IsShown()) then return end
-  local W = ns.journal and ns.journal()
-  if D.moved and W then D:SetScale(W:GetScale()) else place() end
+function ns.detailClose()
+  if not D then return end
+  shown = nil
+  if over then untip() end
+  D:Hide()
 end
 
 local again = false
 local events = CreateFrame("Frame")
 events:SetScript("OnEvent", function(_, event, a, b)
   if event == "QUEST_ACCEPTED" then learnSoon()
+  elseif event == "QUEST_COMPLETE" then
+    inWindow = true
+    learnWindow()
+  elseif event == "QUEST_ITEM_UPDATE" then
+    if inWindow then learnWindow() end
+  elseif event == "QUEST_PROGRESS" or event == "QUEST_FINISHED" then inWindow = false
   elseif event == "QUEST_LOG_UPDATE" then
     learnSoon()
     if shown and not again then
@@ -607,4 +814,5 @@ events:SetScript("OnEvent", function(_, event, a, b)
     if over and over:IsShown() then GameTooltip:Hide() tip(over) end
   end
 end)
-for _, e in ipairs({ "QUEST_ACCEPTED", "QUEST_LOG_UPDATE", "QUEST_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED", "MODIFIER_STATE_CHANGED" }) do events:RegisterEvent(e) end
+for _, e in ipairs({ "QUEST_ACCEPTED", "QUEST_LOG_UPDATE", "QUEST_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED", "MODIFIER_STATE_CHANGED",
+  "QUEST_COMPLETE", "QUEST_ITEM_UPDATE", "QUEST_PROGRESS", "QUEST_FINISHED" }) do events:RegisterEvent(e) end
