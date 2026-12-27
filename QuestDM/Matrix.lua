@@ -7,7 +7,8 @@
 -- The tabs at the bottom switch between that page, the big chains by zone (to see where to start, with the dungeons apart) and the
 -- class quests of every class. Zones.lua works those out.
 -- A right-click leads to the last level, one quest (Detail.lua draws its page); the two arrows at the top go one level out or in.
--- An orange "x2" on a quest: another one wants the same mobs, so do them together. Pairs.lua works those out.
+-- An orange "x2" on a quest: another one wants the same mobs, so do them together. Pairs.lua works those out. It turns grey once
+-- that's done. Shift or Alt + right-click visits the other quest's chain, over the page I was on, with a button that goes back.
 local ns = select(2, ...)   -- filled by QuestDM.lua
 
 local MAX_COLUMNS = 8     -- players shown
@@ -22,7 +23,7 @@ local over                            -- the card under the mouse
 local people, columns = {}, {}        -- everyone in the group; the ones with a column
 local home = {}                       -- [questID] = the chain it's shown in
 local quests = {}                     -- every quest in anyone's log
-local Z = { made = {}, spots = {}, wide = {}, first = 0, view = { mine = { deep = 2 }, zones = { deep = 1 }, class = { deep = 1 } } }   -- the pages with the chains by zone and the class quests, see further down
+local Z = { made = {}, spots = {}, wide = {}, first = 0, view = { mine = { deep = 2 }, zones = { deep = 1 }, class = { deep = 1 } }, visits = {} }   -- the pages with the chains by zone and the class quests, see further down
 -- Z.real = the index, while the class page is drawn with the class quests' own links in its place
 local update, shape
 
@@ -668,6 +669,7 @@ local function askFor()
     end
   end
   for _, id in ipairs(Z.ids or EMPTY) do add(id, 100) end   -- the zone I'm looking at
+  for _, id in ipairs(Z.vids or EMPTY) do add(id, 1) end   -- the chain I'm visiting
   table.sort(ids, function(a, b) if want[a] ~= want[b] then return want[a] < want[b] end return a < b end)
   asked = {}
   for i = 1, math.min(#ids, MOST_ASKED) do asked[ids[i]] = true end
@@ -740,7 +742,7 @@ local function look(c)   -- c.mark[id] = one of the words above, c.now = what I 
   c.mark, c.now, c.need = {}, {}, nil
   for _, id in ipairs(c.list) do
     local s = c.other and "later" or m and state(m, id) or "no"   -- another class: there's no progress of mine to show
-    if s == "no" then s = open(m or EMPTY, c, id) and "open" or "later" end
+    if s == "no" then s = not c.class and P.twin(m, id) and "done" or open(m or EMPTY, c, id) and "open" or "later" end
     if s == "open" and c.class and m then
       local need = Z.missing(m, c, id)
       if need then s = "later" if id == c.first then c.need = need end end
@@ -799,6 +801,7 @@ local function choose(c)   -- which quests get a card. The rest is counted
   table.sort(more, function(a, b) if c.left[a] ~= c.left[b] then return c.left[a] > c.left[b] end return earlier(a, b) end)
   for i = 1, math.min(#more, NEXT) do from[#from + 1] = more[i] end   -- what I can pick up: the ones that lead furthest
   for id in pairs(c.way) do add(id) end
+  if c.pin then from[#from + 1] = c.pin end   -- the quest I came to see
   for _, id in ipairs(from) do
     add(id)
     local after = {}
@@ -829,6 +832,14 @@ local function plan(c, tight)
   for _, id in ipairs(ids) do
     if c.mark[id] ~= "done" and not tight then
       for x in pairs(beside(c, index.before, id)) do keep[x] = true end
+    end
+  end
+  if c.pin then   -- never fold the quest I came to see, nor what follows it (the folded card would stand both before and after it)
+    local todo, i = { c.pin }, 1
+    keep[c.pin] = true
+    while todo[i] do
+      for x in pairs(beside(c, index.after, todo[i])) do if not keep[x] then keep[x] = true todo[#todo + 1] = x end end
+      i = i + 1
     end
   end
   for _, id in ipairs(ids) do if c.mark[id] == "done" and not keep[id] then gone[#gone + 1] = id end end
@@ -891,7 +902,7 @@ local function plan(c, tight)
   if high > FITS and tight then   -- later steps in a row become one card
     local used = {}
     local function plain(e)
-      if not e.id or used[e] or c.mark[e.id] ~= "later" or e.id == c.goal or #e.kids ~= 1 then return false end
+      if not e.id or used[e] or c.mark[e.id] ~= "later" or e.id == c.goal or e.id == c.pin or #e.kids ~= 1 then return false end
       local n = 0
       for _ in pairs(e.pre) do n = n + 1 end
       if n ~= 1 then return false end
@@ -995,7 +1006,7 @@ local function under(c, id)   -- the small line on a card
   elseif s == "done" then return "Done"
   elseif s == "skip" then return "Not needed"
   elseif s == "cant" then return "Not for your race"
-  elseif c.left[id] == 0 and id ~= c.goal then return "Another way it can end" .. (lvl and ", " .. lvl:lower() or "")
+  elseif c.left[id] == 0 and id ~= c.goal and not c.lone then return "Another way it can end" .. (lvl and ", " .. lvl:lower() or "")
   elseif id == c.goal then return "End goal" .. (lvl and ", " .. lvl:lower() or "")
   elseif s == "next" then return "Next" .. (lvl and ", " .. lvl:lower() or "") end
   local who = npc("startedBy", id)   -- further on: many steps have the same name, so say who gives them
@@ -1015,7 +1026,7 @@ local function now(c)   -- the line at the top of the page
     elseif s == "on" then t[i] = "finish " .. name
     else local who = npc("startedBy", id) t[i] = "pick up " .. name .. (who and " from " .. who or "") end
   end
-  if #t == 0 then return c.goal and c.mark[c.goal] == "done" and "You finished this chain." or "Nothing you can do here right now." end
+  if #t == 0 then return c.mark[c.goal or c.lone or 0] == "done" and "You finished this chain." or "Nothing you can do here right now." end
   return "Now: " .. table.concat(t, ", then ") .. (#c.now > 2 and ", and " .. #c.now - 2 .. " more" or "") .. "."
 end
 
@@ -1024,7 +1035,7 @@ end
 ---------------------------------------------------------------------------------------------------
 do
 local ANY = { has = setmetatable({}, { __index = function() return true end }) }   -- a chain with every quest in it, for open()
-local ORDER = { ready = 1, on = 2, open = 3, wait = 4, later = 5 }
+local ORDER = { ready = 1, on = 2, open = 3, wait = 4, later = 5, done = 6 }
 
 function P.look()   -- worked out once, and again only when the data changes. Needs QuestieDB on this PC: the others don't send mobs
   if not (lib and index) or reading or P.index == index then return end
@@ -1037,21 +1048,70 @@ function P.look()   -- worked out once, and again only when the data changes. Ne
   end)
 end
 
-function P.of(id)   -- the quests to do together with this one, for me: { pair, how }. how = ready, on, open, wait (not my level yet), later
-  local m, out, had = me(), {}, {}
-  if not (m and P.index == index and P.list[id]) or state(m, id) == "done" or dead(state(m, id)) then return out end
-  for _, x in ipairs(P.list[id]) do
-    local s = state(m, x.id)
-    if fits(x.id) and can(m, x.id) and s ~= "done" and not dead(s) and not had[titleOf(x.id)] then
-      had[titleOf(x.id)] = true
-      if s ~= "on" and s ~= "ready" then
-        s = open(m, ANY, x.id) and (number("requiredLevel", x.id) > Z.level() and Z.level() > 0 and "wait" or "open") or "later"
+-- Versions of one quest: the same name, only one of them can be done, and neither leads to the other
+local twins, twinsOf = {}, nil
+local function versions(id)
+  if twinsOf ~= index then
+    twins, twinsOf = {}, index
+    local function name(x) return get("name", x) or titleOf(x) end
+    for _, set in ipairs({ index.only, index.gone }) do
+      for a, others in pairs(set) do
+        for b in pairs(others) do
+          if not (index.before[a] or EMPTY)[b] and not (index.before[b] or EMPTY)[a] and name(a) == name(b) then
+            twins[a], twins[b] = twins[a] or {}, twins[b] or {}
+            twins[a][b], twins[b][a] = true, true
+          end
+        end
       end
-      out[#out + 1] = { x, s, #out }
     end
   end
-  table.sort(out, function(a, b) if ORDER[a[2]] ~= ORDER[b[2]] then return ORDER[a[2]] < ORDER[b[2]] end return a[3] < b[3] end)
+  return twins[id] or EMPTY
+end
+function P.twin(m, id)   -- did they do another version of it?
+  if not (m and index) then return false end
+  for x in pairs(versions(id)) do if Z.status(m, x) == "done" then return true end end
+  return false
+end
+function P.done(id)
+  local m = me()
+  if not (m and index) then return false end
+  local s = state(m, id)
+  return s == "done" or s ~= "on" and s ~= "ready" and P.twin(m, id)
+end
+function P.watch(m, id, t)   -- for update(): whatever can turn the tag on this quest gray
+  for _, x in ipairs(P.list[id] or EMPTY) do
+    t[#t + 1] = ns.state(m.key, x.id) or "?"
+    if index then for y in pairs(versions(x.id)) do t[#t + 1] = ns.state(m.key, y) or "?" end end
+  end
+end
+
+function P.of(id)   -- the quests that want the same mobs, for me: { pair, how }. how = ready, on, open, wait (not my level yet), later, done
+  local m, all, out, had = me(), {}, {}, {}
+  if not (m and P.index == index and P.list[id]) or dead(state(m, id)) and not P.done(id) then return out end
+  for _, x in ipairs(P.list[id]) do
+    local done = P.done(x.id)
+    local s = done and "done" or state(m, x.id)
+    if fits(x.id) and can(m, x.id) and not dead(s) then
+      if not done and s ~= "on" and s ~= "ready" then
+        s = open(m, ANY, x.id) and (number("requiredLevel", x.id) > Z.level() and Z.level() > 0 and "wait" or "open") or "later"
+      end
+      all[#all + 1] = { x, s, #all + (done and state(m, x.id) ~= "done" and 1000 or 0) }   -- of two done versions: the one I did
+    end
+  end
+  table.sort(all, function(a, b) if ORDER[a[2]] ~= ORDER[b[2]] then return ORDER[a[2]] < ORDER[b[2]] end return a[3] < b[3] end)
+  for _, p in ipairs(all) do   -- one line per name, a live one before a done one
+    local name = titleOf(p[1].id)
+    if not had[name] then had[name] = true out[#out + 1] = p end
+  end
   return out
+end
+
+function P.pick(id)   -- Shift or Alt held: the quest to go to, the first or the second one
+  local i = IsShiftKeyDown() and 1 or IsAltKeyDown() and 2
+  if not i then return nil end
+  local all = P.of(id)
+  local p = all[i] or all[1]
+  return p and p[1].id
 end
 
 local function when(x, s)
@@ -1065,18 +1125,25 @@ end
 function P.tips(id)   -- under a quest in the tooltip
   local all = P.of(id)
   if #all == 0 then return end
-  GameTooltip:AddLine("Same mobs, do them together:", 1, .6, .2)
+  local mine = P.done(id)
+  if all[1][2] == "done" then GameTooltip:AddLine("Same mobs, already done:", .6, .6, .6)
+  elseif mine then GameTooltip:AddLine("Same mobs, this one is already done:", .6, .6, .6)
+  else GameTooltip:AddLine("Same mobs, do them together:", 1, .6, .2) end
   for i = 1, math.min(#all, 4) do
     local x, s = all[i][1], all[i][2]
-    GameTooltip:AddLine("|cffffd100" .. titleOf(x.id) .. "|r: " .. (x.loot2 and "loot " .. x.loot2 .. " from " or "kill ") .. names(x.names, 3) .. ". " .. (x.loot and x.loot == x.loot2 and "Get enough for both. " or "") .. when(x, s) .. ".", .9, .9, .9, true)
+    local what = (x.loot2 and "loot " .. x.loot2 .. " from " or "kill ") .. names(x.names, 3) .. ". "
+    if s == "done" then GameTooltip:AddLine(titleOf(x.id) .. ": " .. what .. "Done.", .55, .55, .55, true)
+    else GameTooltip:AddLine("|cffffd100" .. titleOf(x.id) .. "|r: " .. what .. (not mine and x.loot and x.loot == x.loot2 and "Get enough for both. " or "") .. when(x, s) .. ".", .9, .9, .9, true) end
   end
   if #all > 4 then GameTooltip:AddLine("and " .. #all - 4 .. " more", .7, .7, .7) end
+  GameTooltip:AddLine("Shift + right-click: go to " .. titleOf(all[1][1].id), .6, .8, 1)
+  if all[2] then GameTooltip:AddLine("Alt + right-click: go to " .. titleOf(all[2][1].id), .6, .8, 1) end
 end
 
 function P.line(ids)   -- for the top of the page: the first of these quests that has company I can take on now
   for _, id in ipairs(ids) do
     local p
-    for _, x in ipairs(P.of(id)) do if not (x[1].loot and x[1].loot == x[1].loot2) then p = p or x end end   -- the same item for both isn't two at once
+    for _, x in ipairs(P.done(id) and EMPTY or P.of(id)) do if not (x[1].loot and x[1].loot == x[1].loot2) then p = p or x end end   -- the same item for both isn't two at once
     if p and ORDER[p[2]] <= 3 then
       return "Two at once: " .. titleOf(id) .. " and " .. titleOf(p[1].id) .. " both need " .. names(p[1].names, 2) .. (p[2] == "open" and ". " .. when(p[1], "open") or "") .. "."
     end
@@ -1098,10 +1165,14 @@ function P.tag(parent)
   f.text:SetText("x2")
   return f
 end
-function P.show(tag, id)   -- bright: the other one can be done now
+function P.show(tag, id)   -- bright: the other one can be done now. Gray: this one or all the others are done
   local p = id and P.of(id)[1]
   tag:SetShown(p ~= nil)
-  if p then tag:SetAlpha(ORDER[p[2]] <= 3 and 1 or .45) end
+  if p then
+    local gray = p[2] == "done" or P.done(id)
+    if gray then tag.back:SetVertexColor(.55, .55, .55) else tag.back:SetVertexColor(1, .6, .1) end
+    tag:SetAlpha((gray or ORDER[p[2]] <= 3) and 1 or .45)
+  end
   return p ~= nil
 end
 end
@@ -1300,7 +1371,11 @@ local function newCard()
     local e = self.e
     if not e then return end
     local class = tree.chain and tree.chain.class   -- class quests: the group is never asked about them
-    if button == "RightButton" and e.id and not e.first then return Z.read(e.id) end
+    if button == "RightButton" and e.id and not e.first then
+      local to = P.pick(e.id)
+      if to then return Z.jump(to) end
+      return Z.read(e.id)
+    end
     if e.first then
       unfolded[e.first] = true
       return ns.matrixRefresh(true)
@@ -1336,6 +1411,7 @@ local function newBlock(i)
   b:SetScript("OnClick", function(self, button)
     local c = self.chain
     if not c then return end
+    Z.visits = {}
     picked, W.moved = c.ids[1], nil
     if button == "RightButton" then
       local id = c.now[1] or c.goal or c.ids[1]
@@ -1639,7 +1715,7 @@ local function drawTree()
   W.inside:SetSize(math.max(w, wide), math.max(h, high))
   local shiftX = (math.max(w, wide) - tree.width) / 2 - tree.left
   local function top(e) return 22 + (e.layer - 1) * STEP_Y end
-  local where, focus = #people > 1 and crowd() or EMPTY, nil
+  local where, focus, sought = #people > 1 and crowd() or EMPTY, nil, nil
   for i = 1, math.max(#tree.cards, #W.cards) do
     local e, b = tree.cards[i], W.cards[i]
     if e and not b then b = newCard() W.cards[i] = b end
@@ -1660,6 +1736,9 @@ local function drawTree()
       b.sub:SetTextColor(st[3][1], st[3][2], st[3][3])
       b.title:SetPoint("TOPRIGHT", b, "TOPRIGHT", P.show(b.pair, e.id) and -30 or -8, -9)
       if BUSY[s] and (not focus or e.layer < focus.layer) then focus = e end
+      local here = c.pin ~= nil and e.id == c.pin
+      if here then sought = e end
+      Z.ring(b, here)
       local who = where[e] or EMPTY
       for j = 1, math.max(#who, #b.faces) do
         local f = b.faces[j] or face(b, 22)
@@ -1704,9 +1783,25 @@ local function drawTree()
   for i = n + 1, #W.lines do W.lines[i]:Hide() end
   if W.moved then moveTo(W.x, W.y)   -- where he left it
   else
-    focus = focus or tree.cards[1]
+    focus = sought or focus or tree.cards[1]
     moveTo(focus and focus.x + shiftX - w / 2 or 0, focus and top(focus) - h * .3 or 0)
   end
+end
+
+function Z.ring(b, on)   -- a thin bright edge around the card of the quest I came to see
+  if not (on or b.ring) then return end
+  if not b.ring then
+    b.ring = {}
+    for i, p in ipairs({ { "TOPLEFT", -3, 3, CARD_W + 6, 2 }, { "BOTTOMLEFT", -3, -3, CARD_W + 6, 2 },
+      { "TOPLEFT", -3, 3, 2, CARD_H + 6 }, { "TOPRIGHT", 3, 3, 2, CARD_H + 6 } }) do
+      local t = b:CreateTexture(nil, "OVERLAY")
+      t:SetColorTexture(1, .93, .65, 1)
+      t:SetPoint(p[1], b, p[1], p[2], p[3])
+      t:SetSize(p[4], p[5])
+      b.ring[i] = t
+    end
+  end
+  for _, t in ipairs(b.ring) do t:SetShown(on) end
 end
 
 local function head(c)   -- the top of the page for a chain
@@ -1728,7 +1823,7 @@ local function head(c)   -- the top of the page for a chain
   end
 end
 local function foot()
-  local deep = (Z.view[options().tab] or Z.view.mine).deep
+  local deep = Z.Q.view().deep
   for _, l in ipairs(W.legend) do
     local on = #people > 1 and not W.said and (deep == 1 or deep == 2)
     l[1]:SetShown(on)
@@ -2154,6 +2249,8 @@ local function newBox()
     if button == "RightButton" then   -- the quest its line is about
       local c = self.chain
       local _, id = where(c, chosen())
+      local to = id and P.pick(id)
+      if to then return Z.jump(to) end
       id = id or c.goal or c.start
       Z.view[options().tab].begin = c.start
       return id and Z.read(id)
@@ -2182,6 +2279,7 @@ local function newRow(i)
   b.count:SetPoint("TOPRIGHT", b, "TOPRIGHT", -9, -17)
   b:SetScript("OnClick", function(self)
     if not self.zone then return end
+    Z.visits = {}
     Z.zone, Z.view.zones.deep, Z.y, W.moved = self.zone, 1, 0, nil
     ns.matrixRefresh(true)   -- the others are asked about this zone
   end)
@@ -2208,6 +2306,7 @@ function Z.K.row(i)
   b.count:SetPoint("TOPRIGHT", b, "TOPRIGHT", -9, -26)
   b:SetScript("OnClick", function(self)
     if not self.class then return end
+    Z.visits = {}
     Z.class, Z.view.class.deep, Z.y, W.moved = self.class, 1, 0, nil
     ns.matrixRefresh(true)
   end)
@@ -2246,6 +2345,7 @@ local function newLand()
   b.name:SetPoint("RIGHT", b, "RIGHT", -2, 0)
   b:SetScript("OnClick", function(self)
     if not self.land then return end
+    Z.visits = {}
     Z.land, Z.y, W.moved = self.land, 0, nil
     if Z.view.zones.deep == 0 then Z.first = 0   -- only the list changes
     else Z.zone, Z.view.zones.deep = guess(self.land), 1 end
@@ -2318,7 +2418,7 @@ function Z.build()
     if i == 1 then b:SetPoint("TOPLEFT", W, "BOTTOMLEFT", 16, 2) else b:SetPoint("TOPLEFT", W.tabs[i - 1], "TOPRIGHT", 3, 0) end
     b:SetText(t[2])
     b:SetScript("OnClick", function()
-      options().tab, W.moved = t[1], nil
+      options().tab, W.moved, Z.visits = t[1], nil, {}
       untip()
       ns.matrixRefresh(true)
     end)
@@ -2357,7 +2457,7 @@ end
 
 function Z.landOf(z) return z and (z.dungeon and "dungeons" or z.continent or 0) end
 local function drawRows()
-  local list, now = {}, Z.view.zones.deep > 0 and chosen() or nil
+  local list, now = {}, not Z.visits[1] and Z.view.zones.deep > 0 and chosen() or nil   -- visiting: no zone is marked
   Z.land = now and Z.landOf(now) or Z.land or Z.landOf(chosen())   -- with nothing picked the list still shows one continent
   local land = Z.land
   if land == "dungeons" then list = Z.dungeons or {}
@@ -2649,7 +2749,7 @@ end
 -- was open (Z.view), and the two arrows at the top go one level out or in.
 ---------------------------------------------------------------------------------------------------
 Z.Q = { W = 214, H = 36, MOST = 12, first = 0 }   -- the quests of the chain
-function Z.Q.view() local tab = options().tab if tab ~= "zones" and tab ~= "class" then tab = "mine" end return Z.view[tab], tab end
+function Z.Q.view() local tab = options().tab if tab ~= "zones" and tab ~= "class" then tab = "mine" end return Z.visits[#Z.visits] or Z.view[tab], tab end
 function Z.Q.name(c) return c.rest and "Other quests" or titleOf(c.start or c.ids[1]) end
 
 function Z.holds(c, id)   -- the quest as this chain lists it, or nil
@@ -2695,12 +2795,97 @@ function Z.Q.out()   -- one level out, the same way
   if v.deep == 3 then
     local c = tree and tree.chain
     if c then return Z.Q.name(c), function() v.deep = 2 end end
-  elseif v.deep == 2 and tab ~= "mine" then
+  elseif v.deep == 2 and tab ~= "mine" and not Z.visits[1] then
     local z = chosen()
     if z then return z.class and "the " .. z.name .. " quests" or "the chains in " .. z.name, function() v.deep = 1 end end
   elseif v.deep == 1 then
     return "the list of " .. (tab == "class" and "classes" or Z.land == "dungeons" and "dungeons" or "zones"), function() v.deep = 0 end
   end
+end
+
+---------------------------------------------------------------------------------------------------
+-- A visit: the chain of a quest that wants the same mobs, shown over the page I was on. That page is left as it is (Z.view), and
+-- each visit has a level and a quest of its own. Z.visits = the way here, the last one is what's shown.
+---------------------------------------------------------------------------------------------------
+function Z.reach(id)   -- the whole chain of a quest: all before and after it, and what those need or open up
+  local has, todo, i = { [id] = true }, { id }, 1
+  local function add(x) if not has[x] and #todo < MOST_CARDS then has[x] = true todo[#todo + 1] = x end end
+  walk(id, index.before, fits, add)
+  walk(id, index.after, fits, add)
+  while todo[i] do
+    for _, links in ipairs({ index.before, index.after }) do
+      for x, why in pairs(links[todo[i]] or EMPTY) do if why ~= "soft" and why ~= "order" and fits(x) then add(x) end end
+    end
+    i = i + 1
+  end
+  return has, todo
+end
+
+function Z.Q.visit(id)   -- made again for every drawing, so it's never out of date
+  local has = Z.reach(id)
+  local c = { has = has, active = { [id] = true }, up = {}, down = {}, far = {} }
+  measure(c)
+  for _, x in ipairs(c.ids) do
+    home[x] = home[x] or c
+    if hole(x, true) or hole(x, false) then c.more = true end
+  end
+  c.lone = not next(has, next(has)) and id or nil
+  if c.lone and not index.level[id] then c.more = nil end
+  foldTwins(c)
+  look(c)
+  if c.lone then c.goal = nil end
+  c.pin = Z.holds(c, id)
+  if c.pin == id and c.mark[id] ~= "on" and c.mark[id] ~= "ready" and P.done(id) then c.mark[id] = "done" end
+  return c
+end
+
+function Z.Q.page()   -- instead of the usual right side
+  local v, tab = Z.Q.view()
+  local c = Z.Q.visit(v.id)
+  if v.deep == 3 and not Z.holds(c, v.quest) then v.deep = 2 end
+  Z.chain = tab == "zones" and c or nil   -- by zone a click is about where to begin
+  tree = plan(c)
+  tree.chain = c
+  drawParty()
+  if tab == "zones" then drawRows() else drawBlocks() end
+  W.canvas:SetShown(v.deep == 2)
+  W.zoneCanvas:SetShown(false)
+  W.whole:SetShown(v.deep == 2)
+  W.empty:SetText("")
+  head(c)
+  drawTree()
+  foot()
+end
+
+function Z.jump(id)
+  local v = Z.Q.view()
+  local c, z = tree and tree.chain, chosen()
+  local name = v.deep > 1 and c and Z.Q.name(c) or z and z.name or ""
+  Z.visits[#Z.visits + 1] = { id = id, quest = id, deep = 2, name = name,
+    x = W.x, y = W.y, moved = W.moved, first = first, rows = Z.first, boxes = Z.y }
+  W.moved = nil
+  untip()
+  draw()
+  ns.matrixRefresh(true)   -- the others are asked about this chain
+end
+
+function Z.back()
+  local t = table.remove(Z.visits)
+  if not t then return end
+  W.x, W.y, W.moved, first, Z.first, Z.y = t.x, t.y, t.moved, t.first, t.rows, t.boxes
+  untip()
+  draw()
+  ns.matrixRefresh(true)
+end
+
+function Z.Q.header()   -- the button next to the arrows. The count moves along, or goes where there's no room for it
+  local t = Z.visits[#Z.visits]
+  W.back:SetShown(t ~= nil)
+  local at = t and 126 + W.back:GetWidth() + 8 or 126
+  local edge = WIDTH - 10
+  if #columns > 0 and #people > 1 then edge = WIDTH - 16 - (#people > 5 and (#columns - 1) * 26 or (#columns - 1) * 92 + 66) - 24 - 8 end
+  W.count:SetPoint("TOPLEFT", W, "TOPLEFT", at, -36)
+  W.count:SetShown(not t or at + W.count:GetUnboundedStringWidth() <= edge)
 end
 
 function Z.arrows()   -- the spellbook's page buttons, at the top left
@@ -2734,6 +2919,20 @@ function Z.arrows()   -- the spellbook's page buttons, at the top left
     b.hint = hint
     W.arrows[i] = b
   end
+  W.back = CreateFrame("Button", nil, W, "UIPanelButtonTemplate")
+  W.back:SetSize(184, 22)
+  W.back:SetPoint("TOPLEFT", W, "TOPLEFT", 126, -32)
+  W.back:SetText("Go back to previous chain")
+  W.back:SetScript("OnClick", function() Z.back() end)
+  W.back:SetScript("OnEnter", function(self)
+    local t = Z.visits[#Z.visits]
+    if not t then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+    GameTooltip:SetText("Back to " .. t.name, 1, .82, 0)
+    GameTooltip:Show()
+  end)
+  W.back:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  W.back:Hide()
 end
 
 function Z.Q.row(i)
@@ -2846,6 +3045,7 @@ function Z.level3()   -- after every redraw: the quest level, the header's shape
     if ns.detailClose then ns.detailClose() end
   end
   for i, f in ipairs({ Z.Q.out, Z.Q.into }) do W.arrows[i]:SetEnabled(f() ~= nil) end
+  Z.Q.header()
 end
 end
 
@@ -2854,6 +3054,11 @@ end
 ---------------------------------------------------------------------------------------------------
 function draw()
   Z.turn()
+  if not index then Z.visits = {} end
+  if Z.visits[1] then
+    Z.Q.page()
+    return Z.level3()
+  end
   if options().tab == "zones" or options().tab == "class" then
     Z.draw()
     return Z.level3()
@@ -2917,6 +3122,13 @@ function update()
     for _, c in ipairs(chains) do for id in pairs(c.has) do home[id] = c end end
     P.look()
     Z.look()
+    local visit = index and Z.visits[#Z.visits]
+    Z.vids = nil
+    if visit then
+      local has, reached = Z.reach(visit.id)
+      Z.vids = reached
+      for _, id in ipairs(reached) do home[id] = home[id] or { has = has } end
+    end
     forgetStates(quests)
     askFor()
   end
@@ -2930,6 +3142,10 @@ function update()
   for _, id in ipairs(sorted(asked)) do add(id) end
   for _, c in ipairs(chains) do for _, id in ipairs(c.ids) do if not lib then t[#t + 1] = ns.title(id) end end end   -- titles the game is still loading
   for _, id in ipairs(Z.ids or EMPTY) do add(id) end
+  for _, id in ipairs(Z.vids or EMPTY) do add(id) end
+  local mine = me()   -- a tag turns gray when I finish its partner, which may be in none of the lists above
+  for _, list in ipairs({ ids, Z.ids or EMPTY, Z.vids or EMPTY }) do for _, id in ipairs(list) do P.watch(mine, id, t) end end
+  for _, c in ipairs(chains) do for _, id in ipairs(c.ids) do P.watch(mine, id, t) end end
   if options().tab == "zones" or options().tab == "class" then t[#t + 1] = Z.here() .. "/" .. Z.level() end
   local log = Z.own and global("C_QuestLog")
   for _, id in ipairs(Z.own or EMPTY) do
@@ -2986,16 +3202,16 @@ end
 function ns.toggleMatrix(tab)   -- tab: open it on that page
   if not W then build() end
   if tab and (options().tab or "mine") ~= tab then
-    options().tab, W.moved = tab, nil
+    options().tab, W.moved, Z.visits = tab, nil, {}
     if W:IsShown() then return ns.matrixRefresh(true) end
   end
   if W:IsShown() then
     W:Hide()
     untip()
-    asked = {}
+    asked, Z.visits, Z.vids = {}, {}, nil
     return ns.ask(asked)
   end
-  shape, W.moved = nil, nil
+  shape, W.moved, Z.visits = nil, nil, {}
   Z.open()
   W:Show()
   W:Raise()
