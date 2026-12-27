@@ -1,0 +1,24 @@
+# The release button: Actions > Release > Run workflow. Nothing starts it by itself.
+# It zips the addon as it is on main and publishes it with the notes in .github/notes.md. If that version is already out, it only says so.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    # only the owner of this repository, and only from main
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Get the files
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Zip and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release.py
