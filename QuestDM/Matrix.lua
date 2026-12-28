@@ -1411,7 +1411,7 @@ local function newBlock(i)
   b:SetScript("OnClick", function(self, button)
     local c = self.chain
     if not c then return end
-    Z.visits = {}
+    Z.visits, Z.want = {}, nil
     picked, W.moved = c.ids[1], nil
     if button == "RightButton" then
       local id = c.now[1] or c.goal or c.ids[1]
@@ -1464,7 +1464,11 @@ local function build()
   W:SetTitle("Quest journal")
   W:SetPortraitToAsset("Interface\\QuestFrame\\UI-QuestLog-BookIcon")
   W.CloseButton:SetScript("OnClick", function() ns.toggleMatrix() end)
-  W:HookScript("OnHide", function() if not W:IsShown() and ns.detailClose then ns.detailClose() end end)
+  W:HookScript("OnHide", function()
+    if W:IsShown() then return end   -- only the whole UI is hidden
+    Z.want = nil
+    if ns.detailClose then ns.detailClose() end
+  end)
   W.grip = CreateFrame("Frame", nil, W)
   W.grip:SetPoint("TOPLEFT", W, "TOPLEFT", 58, 0)
   W.grip:SetPoint("TOPRIGHT", W, "TOPRIGHT", -26, 0)
@@ -2256,7 +2260,7 @@ local function newBox()
       return id and Z.read(id)
     end
     local v = Z.view[options().tab]
-    v.begin, v.deep, W.moved = self.chain.start, 2, nil
+    v.begin, v.deep, W.moved, Z.want = self.chain.start, 2, nil, nil
     GameTooltip:Hide()
     draw()
   end)
@@ -2306,7 +2310,7 @@ function Z.K.row(i)
   b.count:SetPoint("TOPRIGHT", b, "TOPRIGHT", -9, -26)
   b:SetScript("OnClick", function(self)
     if not self.class then return end
-    Z.visits = {}
+    Z.visits, Z.want = {}, nil
     Z.class, Z.view.class.deep, Z.y, W.moved = self.class, 1, 0, nil
     ns.matrixRefresh(true)
   end)
@@ -2345,7 +2349,7 @@ local function newLand()
   b.name:SetPoint("RIGHT", b, "RIGHT", -2, 0)
   b:SetScript("OnClick", function(self)
     if not self.land then return end
-    Z.visits = {}
+    Z.visits, Z.want = {}, nil
     Z.land, Z.y, W.moved = self.land, 0, nil
     if Z.view.zones.deep == 0 then Z.first = 0   -- only the list changes
     else Z.zone, Z.view.zones.deep = guess(self.land), 1 end
@@ -2418,7 +2422,7 @@ function Z.build()
     if i == 1 then b:SetPoint("TOPLEFT", W, "BOTTOMLEFT", 16, 2) else b:SetPoint("TOPLEFT", W.tabs[i - 1], "TOPRIGHT", 3, 0) end
     b:SetText(t[2])
     b:SetScript("OnClick", function()
-      options().tab, W.moved, Z.visits = t[1], nil, {}
+      options().tab, W.moved, Z.visits, Z.want = t[1], nil, {}, nil
       untip()
       ns.matrixRefresh(true)
     end)
@@ -2760,7 +2764,7 @@ end
 
 function Z.read(id)   -- all the way in: one quest of the chain that's open
   local v = Z.Q.view()
-  v.quest, v.deep = id, 3
+  v.quest, v.deep, Z.want = id, 3, nil
   untip()
   draw()
 end
@@ -2847,7 +2851,7 @@ function Z.Q.page()   -- instead of the usual right side
   tree = plan(c)
   tree.chain = c
   drawParty()
-  if tab == "zones" then drawRows() else drawBlocks() end
+  if tab == "zones" then drawRows() elseif tab == "class" then Z.K.draw() else drawBlocks() end
   W.canvas:SetShown(v.deep == 2)
   W.zoneCanvas:SetShown(false)
   W.whole:SetShown(v.deep == 2)
@@ -2857,12 +2861,36 @@ function Z.Q.page()   -- instead of the usual right side
   foot()
 end
 
-function Z.jump(id)
-  local v = Z.Q.view()
+-- A new visit: the quest, what to call the page I'm leaving, and where I was on it
+function Z.Q.from(id, deep)
+  local v, tab = Z.Q.view()
   local c, z = tree and tree.chain, chosen()
-  local name = v.deep > 1 and c and Z.Q.name(c) or z and z.name or ""
-  Z.visits[#Z.visits + 1] = { id = id, quest = id, deep = 2, name = name,
-    x = W.x, y = W.y, moved = W.moved, first = first, rows = Z.first, boxes = Z.y }
+  local name = v.deep > 1 and c and Z.Q.name(c) or z and z.name or tab == "zones" and "Chains by zone" or tab == "class" and "Class quests" or "My chains"
+  return { id = id, quest = id, deep = deep, name = name, x = W.x, y = W.y, moved = W.moved, first = first, rows = Z.first, boxes = Z.y }
+end
+
+-- The quest the box asked for (Alt + click), now that there's an index: its page, as a visit. There's only ever one of those:
+-- the next one takes its place, and whatever I went on to from it, so the way back doesn't pile up.
+function Z.Q.box()
+  local t = Z.Q.from(Z.want, 3)
+  Z.want = nil
+  for i, old in ipairs(Z.visits) do
+    if old.box then
+      t.name, t.x, t.y, t.moved, t.first, t.rows, t.boxes = old.name, old.x, old.y, old.moved, old.first, old.rows, old.boxes
+      while Z.visits[i] do table.remove(Z.visits) end
+      break
+    end
+  end
+  t.box = true
+  Z.visits[#Z.visits + 1] = t
+  W.moved = nil
+  untip()
+  ns.matrixRefresh(true)   -- the others are asked about this chain
+end
+
+function Z.jump(id)
+  Z.want = nil
+  Z.visits[#Z.visits + 1] = Z.Q.from(id, 2)
   W.moved = nil
   untip()
   draw()
@@ -2911,6 +2939,7 @@ function Z.arrows()   -- the spellbook's page buttons, at the top left
     b:SetScript("OnClick", function(self)
       local _, go = a[2]()
       if not go then return end
+      Z.want = nil
       untip()
       go()
       draw()
@@ -3055,6 +3084,8 @@ end
 function draw()
   Z.turn()
   if not index then Z.visits = {} end
+  -- with no quest data at all (no Questie, nothing from the others) there's nothing to show yet: the page says what's needed
+  if refused then Z.want = nil elseif Z.want and index and (lib or options().learned and options().learned[1]) then Z.Q.box() end
   if Z.visits[1] then
     Z.Q.page()
     return Z.level3()
@@ -3085,6 +3116,7 @@ function draw()
   local none = ""
   if reading and not index then none = "Reading quest chains... " .. percent .. "%"
   elseif refused then none = "Update Questie and Quest DM to see quest chains."
+  elseif Z.want and not lib then none = "Install Questie (or QuestieDB) to see quest chains."   -- the box asked for a quest
   elseif #book == 0 then none = "No quests yet. Pick one up and its chain shows here."
   elseif not index or not lib and #chains == 0 and #alone == 0 then none = #people > 1 and "To see quest chains, one person in the group needs Questie." or "Install Questie (or QuestieDB) to see quest chains." end
   W.empty:SetText(#chains == 0 and none or "")
@@ -3201,6 +3233,7 @@ end
 
 function ns.toggleMatrix(tab)   -- tab: open it on that page
   if not W then build() end
+  Z.want = nil
   if tab and (options().tab or "mine") ~= tab then
     options().tab, W.moved, Z.visits = tab, nil, {}
     if W:IsShown() then return ns.matrixRefresh(true) end
@@ -3219,4 +3252,10 @@ function ns.toggleMatrix(tab)   -- tab: open it on that page
     if not (index and index.owners == owners()) then read() end
   elseif not index then learn() end
   update()
+end
+
+function ns.preview(id)   -- Alt + click on the box: see what a quest is, before asking for it. Opens the journal, never closes it
+  if not (W and W:IsShown()) then ns.toggleMatrix() else W:Raise() end
+  Z.want = id   -- still being read? Then draw() goes there when it's done
+  draw()
 end

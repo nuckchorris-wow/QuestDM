@@ -1,2 +1,2 @@
-# 1.11.0
-Shift or Alt + right-click an x2 to open the other quest's chain. New button: Go back to previous chain. The x2 turns grey when the other quest is done. Update: unzip over the old folder and restart WoW.
+# 1.12.0
+Alt + click a quest in the box to see what it is in the quest journal, before you ask for it. Nothing is shared or asked by that. Drag the box's bottom right corner to make it wider or show up to 30 quests, with a scroll bar when there are more. New display options: quests shown at once, box width, one line per quest, keep the box at full height. Update: unzip over the old folder and restart WoW.

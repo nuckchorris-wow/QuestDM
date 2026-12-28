@@ -13,6 +13,8 @@ Same steps, replacing the old files. If someone in your group has a newer versio
 ## Use
 - The box shows quests that don't match, one entry per quest, with the names of everyone it's about underneath. It stays up while you're grouped with the dungeon master.
 - Left-click a quest to share it, right-click to hide it. Click "(2 hidden)" at the top to get hidden quests back.
+- Alt + click a quest to see what it is before you ask for it: it opens in the quest journal. Nothing is shared, asked or hidden by that.
+- Drag the box by its top bar to move it, and by its bottom right corner to make it wider or show more quests (3 to 30). A scroll bar appears when there are more. Right-click the corner for the display options.
 - When the dungeon master abandons a quest you still have, right-click it to abandon yours too (shift + right-click hides it).
 - Class quests never show in the box. They have their own page in the journal.
 - Quests the dungeon master has are accepted for you, from an NPC or a share. Hold Shift to skip one.
@@ -26,7 +28,7 @@ Same steps, replacing the old files. If someone in your group has a newer versio
 - The two arrows at the top left of the journal go one level out or in: one quest, its chain, all the chains of a zone, dungeon or class, and just the list. Each tab remembers where you were. Esc closes the journal.
 - An orange x2 on a quest: another quest wants the same mobs, so do them together. Hover over it to see which one. Shift + right-click it (Alt for a second one) to see that quest's chain, with a button to go back. It turns grey once that's done. Needs Questie on your own PC.
 - Gear on the box: how often your quests are checked, the main switches and the commands you use most. Hover over anything to see what it does.
-- Esc > Options > AddOns > Quest DM: everything, such as setting the dungeon master and the size of the box.
+- Esc > Options > AddOns > Quest DM: everything, such as setting the dungeon master and how the box looks: its size, width and background, how many quests show, one line per quest, always at full height, and a reset.
 - Keys (on that options page, under Keys): set your own for the journal, chains by zone, check now, show hidden quests and the Quest DM options. None are set to begin with.
 - Your settings only change your own game. Only setting, adding or removing the dungeon master changes it for the whole group.
 

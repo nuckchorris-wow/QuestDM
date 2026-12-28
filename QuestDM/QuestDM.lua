@@ -6,6 +6,9 @@
 -- missing, too far away) gets a numbered TomTom waypoint to the quest giver, with the arrow on the first. Without TomTom: the
 -- game's own map pin. Arrow messages from anyone else are ignored, and the group's markers are never used.
 -- One entry per quest, with the names of everyone it's about underneath. It goes away by itself once the quests match. Left-click shares the quest, right-click hides the line.
+-- Alt + click only looks: it opens the quest in the journal, to see what it is before asking for it. It does nothing else.
+-- The box stretches by its bottom right corner (width, and how many quests show), scrolls with a bar or the mouse wheel, and can
+-- stay at full height or show one line per quest.
 -- On a quest the DM abandoned, right-click abandons yours too (shift + right-click hides the line).
 -- That click is the only thing that ever abandons a quest. It never turns one in, and never types in chat.
 -- Everyone but the DM accepts quests she has by themselves, from an NPC or a share (settings or /qdm auto; hold Shift to skip).
@@ -18,12 +21,16 @@
 
 local ns = select(2, ...)   -- shared with Matrix.lua
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.11.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.12.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
 local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
 local RATES, RATE = { FAST, 10, 60 }, 10   -- seconds between checks: the choices, and the default
-local WIDTH, HEAD, ROW, LINE, FOOT, MOST_ROWS = 240, 20, 32, 12, 17, 12
+local WIDTH, HEAD, ROW, LINE, FOOT, MOST_ROWS = 240, 20, 32, 12, 17, 30
+-- The box: a one-line row, fewest quests, widest, what the scroll bar takes. Its sizing code hangs on here too (200 locals).
+-- Box.drag = the corner is being dragged; Box.sliding = draw() is setting the scroll bar; Box.held = how tall
+-- the box is while the scroll bar is held.
+local Box = { SLIM = 17, FEWEST = 3, WIDEST = 500, BAR = 13 }
 
 -- Quests that need a certain class (Wowhead's WoW Forever list, Dec 23, 2026: 1,056 quests). Left out of everything.
 local classOnly = {}
@@ -1185,13 +1192,14 @@ function people(who, all)
 end
 
 -- Several people on one quest: one entry, everyone's name underneath. Two lines hold a full party; a raid ends in "+12" (hover for all).
-local function nameLines(e)
+local function nameLines(e, width)   -- width of the row: the wider, the more names fit on a line
   if #e.who < 2 then return {} end
   local lines = { e.kind == "mine" and "Missing: " or e.kind == "note" and "" or "On it: " }
-  local empty = true
+  local empty, room = true, (width - 15) / (WIDTH - 15)   -- 38 letters in a box of the normal width
+  local most, last = math.floor(33 * room), math.floor(38 * room)
   for i, k in ipairs(e.who) do
     local n = nameFor(k)
-    if not empty and #lines[#lines] + #n > (#lines == 2 and i < #e.who and 33 or 38) then   -- room for the "+12"
+    if not empty and #lines[#lines] + #n > (#lines == 2 and i < #e.who and most or last) then   -- room for the "+12"
       if #lines == 2 then lines[2] = lines[2] .. "+" .. #e.who - i + 1 break end
       lines[2], empty = "", true
     end
@@ -1264,6 +1272,7 @@ local function tip(row)
     GameTooltip:AddLine("Left-click: " .. (ask and "ask " .. ask .. " to share it" or "share it with the party"), .6, .8, 1)
     if e.kind == "mine" and g and g.m then GameTooltip:AddLine("Whoever can't take it gets an arrow to " .. g.n, .6, .8, 1, true) end
   end
+  GameTooltip:AddLine("Alt + click: see the quest in the journal", .6, .8, 1, true)
   if droppedByDM(e) then
     GameTooltip:AddLine("Right-click: abandon it too", 1, .5, .3)
     GameTooltip:AddLine("Shift + right-click: hide this line", .6, .8, 1)
@@ -1289,6 +1298,10 @@ local function newRow()   -- draw() gives it its place and height
   r.sub = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   r.sub:SetPoint("TOPLEFT", r, "TOPLEFT", 9, -18)
   r.sub:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -18)
+  r.who = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")   -- the names, when a quest gets one line
+  r.who:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -4)
+  r.who:SetJustifyH("RIGHT")
+  r.who:SetWordWrap(false)
   r.names = {}
   for i = 1, 2 do
     local s = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1311,7 +1324,10 @@ local function newRow()   -- draw() gives it its place and height
   a:SetToAlpha(0)
   a:SetDuration(4)
   r:SetScript("OnClick", function(self, button)
-    if button == "RightButton" then
+    if IsAltKeyDown() then   -- either button, and nothing but a look. The made-up lines point at a real quest
+      GameTooltip:Hide()
+      ns.preview(self.e.quest or self.e.id)
+    elseif button == "RightButton" then
       if testing then return end
       if droppedByDM(self.e) and not IsShiftKeyDown() then abandonToo(self.e) else hide(self.e) refresh() end
     else clickRow(self.e, entries) end
@@ -1346,6 +1362,9 @@ local function place()
   if db.pos then F:SetPoint("TOPLEFT", UIParent, "TOPLEFT", db.pos[1], db.pos[2])
   else F:SetPoint("LEFT", UIParent, "LEFT", 20, 80) end
 end
+function Box.keep()   -- where the box is now, by its top left corner
+  db.pos = { F:GetLeft() - UIParent:GetLeft() / db.scale, F:GetTop() - UIParent:GetTop() / db.scale }
+end
 local function dress()   -- size and background, from the options
   F:SetScale(db.scale)
   F.bg:SetColorTexture(.05, .05, .06, db.dark)
@@ -1356,7 +1375,8 @@ end
 function foot()
   if not F or not F:IsShown() then return end
   local now, text, spin = GetTime(), nil, false
-  if testing then text = "Next check in " .. rateText(db.rate)
+  if Box.drag then text = "Room for " .. Box.drag.room .. " quests"
+  elseif testing then text = "Next check in " .. rateText(db.rate)
   elseif held then text = "Paused during the boss fight"
   elseif dm ~= me and not (peers[dm] and peers[dm].log) then text, spin = "Waiting for " .. short(roster[dm] and roster[dm].name or "her"), true
   elseif fast() then text, spin = "In town: checking every second", true
@@ -1380,6 +1400,104 @@ local function checkNow()
 end
 
 local settings, drawSettings, settingsOpen, gameOptions, openOptions, command
+
+-- The box's bottom right corner. Not the game's own StartSizing: the number of quests is what gets saved, and rows are of different heights.
+do
+local function cursor()
+  local x, y = GetCursorPosition()
+  local s = F:GetEffectiveScale()
+  return x / s, y / s
+end
+function Box.stop()   -- keeps what the mouse did. The caller draws
+  if not Box.drag then return end
+  local d = Box.drag
+  Box.drag = nil
+  F.grip:SetScript("OnUpdate", nil)
+  if d.tall then db.lines = d.room end
+  if d.wide then db.width = math.max(WIDTH, math.min(Box.WIDEST, math.floor(d.w / 10 + .5) * 10)) end   -- the steps of the slider on the options page
+  if ns.pageChanged then ns.pageChanged("lines") ns.pageChanged("width") end
+  foot()
+end
+local function pull()   -- only while dragging
+  if not IsMouseButtonDown("LeftButton") then Box.stop() return draw(entries) end
+  local d = Box.drag
+  local x, y = cursor()
+  local dx, dy = x - d.x, d.y - y
+  local unit = db.slim and Box.SLIM or ROW
+  d.wide = math.abs(dx) >= 1
+  d.tall = math.abs(dy) >= unit / 2   -- less is a shaky hand: the number of quests stays
+  local w = math.max(WIDTH, math.min(d.maxW, d.w0 + dx))
+  local h = math.max(math.min(d.h0, HEAD + Box.FEWEST * unit + FOOT), math.min(d.maxH, d.h0 + dy))
+  if w == d.w and h == d.h then return end
+  d.w, d.h = w, h
+  draw(entries)
+end
+local function startDrag(_, button)
+  if button ~= "LeftButton" or db.locked or db.folded then return end
+  Box.keep()   -- from here on it grows to the right and down only
+  place()
+  local x, y = cursor()
+  local w, h = db.width, F:GetHeight() + (F.foot:IsShown() and 0 or FOOT - 3)   -- the bottom line shows while dragging
+  Box.drag = { x = x, y = y, w0 = w, h0 = h, w = w, h = h, room = db.lines,
+    maxW = math.max(WIDTH, math.min(Box.WIDEST, UIParent:GetWidth() / db.scale - db.pos[1])),
+    maxH = UIParent:GetHeight() / db.scale + db.pos[2] }   -- the screen's edges
+  F.grip:SetScript("OnUpdate", pull)
+  draw(entries)
+end
+
+function Box.build()
+  F.grip = CreateFrame("Button", nil, F)
+  F.grip:SetSize(16, 16)
+  F.grip:SetPoint("BOTTOMRIGHT", F, "BOTTOMRIGHT", 0, 0)
+  F.grip:SetFrameLevel(F:GetFrameLevel() + 10)   -- above the rows and the bottom line
+  F.grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+  F.grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+  F.grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+  F.grip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  F.grip:SetScript("OnMouseDown", startDrag)
+  F.grip:SetScript("OnMouseUp", function(_, button)
+    if button == "LeftButton" and Box.drag then Box.stop() draw(entries) end
+  end)
+  F.grip:SetScript("OnClick", function(_, button) if button == "RightButton" then GameTooltip:Hide() openOptions() end end)
+  F.grip:SetScript("OnHide", function() if Box.drag then Box.stop() refresh() end end)   -- the box went away under the mouse
+  F.grip:SetScript("OnEnter", function(b)
+    GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+    GameTooltip:SetText("Drag: make the box bigger or smaller", 1, 1, 1)
+    GameTooltip:AddLine("Right-click: more display options", .6, .8, 1)
+    GameTooltip:Show()
+  end)
+  F.grip:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+  F.bar = CreateFrame("Slider", nil, F)
+  F.bar:Hide()
+  F.bar:SetOrientation("VERTICAL")
+  F.bar:SetWidth(12)
+  F.bar:SetPoint("TOPRIGHT", F, "TOPRIGHT", -1, -HEAD - 1)
+  F.bar:SetPoint("BOTTOMRIGHT", F, "BOTTOMRIGHT", -1, FOOT + 1)
+  F.bar:EnableMouse(true)
+  local track = F.bar:CreateTexture(nil, "BACKGROUND")
+  track:SetAllPoints(F.bar)
+  track:SetColorTexture(0, 0, 0, .45)
+  F.bar:SetThumbTexture("Interface\\Buttons\\UI-ScrollBar-Knob")
+  local knob = F.bar:GetThumbTexture()
+  knob:SetSize(12, 18)
+  knob:SetTexCoord(.2, .8, .125, .875)   -- as in Blizzard's own scroll bars
+  F.bar:SetMinMaxValues(0, 1)
+  F.bar:SetValueStep(1)
+  F.bar:SetObeyStepOnDrag(true)
+  F.bar:SetValue(0)
+  F.bar:SetScript("OnValueChanged", function(_, value)
+    local to = math.floor(value + .5)
+    if Box.sliding or to == scroll then return end   -- draw() putting the thumb where the list is
+    scroll = to
+    draw(entries)
+  end)
+  -- Rows differ in height. While the bar is held the box can only grow, or the bar would shift under the mouse and jump
+  F.bar:SetScript("OnMouseDown", function() Box.held = F:GetHeight() end)
+  F.bar:SetScript("OnMouseUp", function() Box.held = nil draw(entries) end)
+end
+end
+
 local function build()
   F = CreateFrame("Frame", "QuestDMFrame", UIParent)
   F:SetSize(WIDTH, HEAD)
@@ -1405,7 +1523,7 @@ local function build()
     if db.locked then return end
     F:StopMovingOrSizing()
     F:SetUserPlaced(false)
-    db.pos = { F:GetLeft() - UIParent:GetLeft() / db.scale, F:GetTop() - UIParent:GetTop() / db.scale }
+    Box.keep()
     place()
   end)
   F.label = F.head:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1465,7 +1583,7 @@ local function build()
   F.status = F.foot:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   F.more = F.foot:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   F.more:SetPoint("RIGHT", F.foot, "RIGHT", -7, 0)
-  for i = 1, MOST_ROWS do rows[i] = newRow() end
+  Box.build()
   dress()
   F:Hide()
 end
@@ -1485,6 +1603,7 @@ local TOGGLES = {   -- on = the normal way for all of them. others = means nothi
   { key = "click", word = "click", sect = "list", text = "Left-click a quest to share it", tip = {
     "Left-click a quest on the list. If you have it, it's offered to the party. If you don't, someone who has it is asked to share it.",
     "If it can't be shared, the click gives you an arrow to the quest giver. The dungeon master's click sends that arrow to whoever needs the quest.",
+    "Alt + click only shows you the quest in the journal. That works for everyone, also with this off.",
     "Off: left-clicking the list does nothing, so you can't share by accident." } },
   { key = "abandon", word = "abandon", sect = "follow", text = "Right-click to abandon with HER", others = true, tip = {
     "When HER abandons a quest you still have, the list says so. Right-click it to abandon yours too. Nothing else ever abandons a quest.",
@@ -1494,8 +1613,8 @@ local TOGGLES = {   -- on = the normal way for all of them. others = means nothi
     "On: the box stays up while you're grouped with the dungeon master, with a countdown to the next check.",
     "Off: it only shows when a quest doesn't match." } },
   { key = "locked", word = "drag", sect = "box", text = "Let me drag the box", off = true, tip = {
-    "On: drag the box by its top bar to move it.",
-    "Off: it's locked in place." } },
+    "On: drag the box by its top bar to move it, and by its bottom right corner to make it bigger or smaller.",
+    "Off: it's locked in place and size, and the corner is gone." } },
   { key = "fromNPC", word = "npc", page = true, sect = "follow", text = "From quest givers", others = true, tip = {
     "Part of the switch above: accepts quests HER has when an NPC, a poster or an item offers them. If the switch above is off, this does nothing." } },
   { key = "fromShare", word = "shares", page = true, sect = "follow", text = "From other players", others = true, tip = {
@@ -1516,6 +1635,12 @@ local TOGGLES = {   -- on = the normal way for all of them. others = means nothi
     "On: the bottom line of the box shows the countdown and the spinner. Click it to check now.", "Off: that line is gone, unless there are more quests than fit." } },
   { key = "raid", word = "raid", page = true, sect = "box", text = "Show the box in raids", tip = {
     "On: the box also works in raid groups.", "Off: it hides in raid groups. Quests are still compared, so others see yours." } },
+  { key = "slim", word = "slim", page = true, sect = "box", text = "One line per quest", normal = false, tip = {
+    "On: each quest takes one line, its title and then the names. Hover over it for the rest. After a click the line opens up for a moment to say what happened.",
+    "Off: the title with a line of text under it." } },
+  { key = "tall", word = "tall", page = true, sect = "box", text = "Keep the box at full height", normal = false, tip = {
+    "On: the box stays as tall as the number of quests it's set to show, also when the list is shorter.",
+    "Off: a short list makes a short box." } },
   { key = "news", word = "news", page = true, sect = "more", text = "Tell me about new versions", tip = {
     "On: when someone in your group has a newer Quest DM, a line in your chat says so, with the address of the download page. Once per login." } },
 }
@@ -1523,7 +1648,8 @@ local SECTIONS = { { "follow", "Following HER" }, { "list", "The list" }, { "box
 local STEPS = {   -- sliders, only on the page in the game's options
   { key = "scale", word = "size", text = "Box size", min = .7, max = 1.6, step = .1, normal = 1, percent = true, tip = "Makes the whole box bigger or smaller, the text too." },
   { key = "dark", word = "dark", text = "Box background", min = 0, max = 1, step = .1, normal = .7, percent = true, tip = "How dark the background is. 0% is see-through, 100% is solid." },
-  { key = "lines", word = "lines", text = "Quests shown at once", min = 3, max = MOST_ROWS, step = 1, normal = 6, tip = "How many quests the box shows. If there are more, scroll with the mouse wheel." },
+  { key = "lines", word = "lines", text = "Quests shown at once", min = 3, max = MOST_ROWS, step = 1, normal = 6, tip = "How many quests the box shows. If there are more, scroll with the bar or the mouse wheel. Dragging the box's bottom right corner changes this too." },
+  { key = "width", word = "width", text = "Box width", min = WIDTH, max = Box.WIDEST, step = 10, normal = WIDTH, tip = "How wide the box is. Dragging its bottom right corner changes this too." },
 }
 local function withHer(text)
   local n = dm and dm ~= me and short(roster[dm].name)
@@ -1560,9 +1686,9 @@ local COMMANDS = {   -- these do something once, so they have no on and off. sur
     "You can also type a name: /qdm alt First Last" } },
   { word = "clear", page = true, verb = "Remove", text = "Remove the DM", sure = true, tip = { "Forgets all of the dungeon master's characters, for the whole group. Nobody gets alerts until someone sets her again." } },
   { word = "who", page = true, verb = "List", text = "Who's running it", tip = { "Lists in chat who the dungeon master is, who in your group has Quest DM on, and your version." } },
-  { word = "test", page = true, verb = "Show", text = "Example box", tip = { "Shows a made-up list so you can see what it looks like and put the box where you want it. Click again to close it. Nobody else sees it." } },
-  { word = "menu", text = "All options", tip = { "Opens the full options page in the game's own menu: Esc, Options, AddOns, Quest DM. It has more switches, the size of the box, your keys, setting the dungeon master, who's running it, the example box and moving the box back." } },
-  { word = "reset", page = true, verb = "Reset", text = "Reset box position", tip = { "Puts the box back on the left side of your screen and lets you drag it again." } },
+  { word = "test", page = true, verb = "Show", text = "Example box", tip = { "Shows a made-up list so you can see what it looks like, put the box where you want it and stretch it. Alt + click a line to see a real quest. Click again to close it. Nobody else sees it." } },
+  { word = "menu", text = "All options", tip = { "Opens the full options page in the game's own menu: Esc, Options, AddOns, Quest DM. It has more switches, the size of the box, your keys, setting the dungeon master, who's running it, the example box and resetting the box." } },
+  { word = "reset", page = true, verb = "Reset", text = "Reset the box", tip = { "Puts the box back on the left side of your screen at its normal width and size, showing 6 quests, and lets you drag it again." } },
 }
 local TIMERS = {
   [FAST] = "For picking up quests in town. A quest that doesn't match shows within about a second. Normally everyone gets " .. WAIT .. " seconds to pick it up too before it shows. Whole quest logs are still compared every 10 seconds, because the game limits addon messages.",
@@ -1780,7 +1906,7 @@ function gameOptions()
     header(sect[2])
     for _, o in ipairs(TOGGLES) do
       if o.sect == sect[1] then
-        local box = api.CreateCheckbox(cat, setting(o.word, o.text, true, function() return isOn(o) end, function(on) switch(o, on) end),
+        local box = api.CreateCheckbox(cat, setting(o.word, o.text, o.normal ~= false, function() return isOn(o) end, function(on) switch(o, on) end),
           lines(o.tip, o.others and "Does nothing for the dungeon master."))
         if o.key == "auto" then parent = box
         elseif o.key == "fromNPC" or o.key == "fromShare" then box:SetParentInitializer(parent, function() return db.auto end) end
@@ -1829,18 +1955,65 @@ end
 end
 
 do
+-- Made-up names on real quests, so Alt + click has something to show. Enough of them to try stretching and scrolling alone.
 local SAMPLE = {
-  { key = "t1", kind = "theirs", id = 1, who = { "Anna", "Ben", "Clara", "Dave" }, title = "The Defias Brotherhood" },
-  { key = "t2", kind = "mine", id = 2, who = { "Ben" }, title = "Red Silk Bandanas" },
-  { key = "t3", kind = "took", id = 3, who = { "Clara" }, title = "Collecting Memories" },
-  { key = "t4", kind = "dropped", id = 4, who = { "Clara" }, title = "Underground Assault" },
+  { kind = "theirs", quest = 65, who = { "Anna", "Ben", "Clara", "Dave" }, title = "The Defias Brotherhood" },
+  { kind = "mine", quest = 214, who = { "Ben" }, title = "Red Silk Bandanas" },
+  { kind = "took", quest = 168, who = { "Clara" }, title = "Collecting Memories" },
+  { kind = "dropped", quest = 2040, who = { "Clara" }, title = "Underground Assault" },
+  { kind = "mine", quest = 12, who = { "Anna", "Dave" }, title = "The People's Militia" },
+  { kind = "theirs", quest = 36, who = { "Ben" }, title = "Westfall Stew" },
+  { kind = "mine", quest = 22, who = { "Anna", "Ben", "Clara", "Dave" }, title = "Goretusk Liver Pie" },
+  { kind = "theirs", quest = 64, who = { "Dave" }, title = "The Forgotten Heirloom" },
+  { kind = "note", quest = 184, who = { "Clara" }, title = "Furlbrow's Deed", text = "took it. You already did this one." },
+  { kind = "mine", quest = 103, who = { "Anna", "Clara" }, title = "Keeper of the Flame" },
+  { kind = "theirs", quest = 117, who = { "Anna", "Ben" }, title = "Thunderbrew" },
+  { kind = "mine", quest = 176, who = { "Anna", "Ben", "Dave" }, title = 'WANTED: "Hogger"' },
+  { kind = "took", quest = 373, who = { "Anna" }, title = "The Unsent Letter" },
+  { kind = "theirs", quest = 9, who = { "Ben", "Dave" }, title = "The Killing Fields" },
 }
+for i, e in ipairs(SAMPLE) do e.key, e.id = "t" .. i, i end
+
+local function rowHeight(e, width)
+  if db.slim then return clicked[e.key] and ROW or Box.SLIM end   -- a fresh message needs its second line
+  return ROW + #nameLines(e, width) * LINE
+end
+
+-- How many rows fit, going from quest `from` down (step 1) or up (step -1), and how much height they take. Always at least one.
+local function fit(list, from, step, most, space, width)
+  local k, used, i = 0, 0, from
+  while list[i] and k < most do
+    local h = rowHeight(list[i], width)
+    if k > 0 and used + h > space then break end
+    k, used, i = k + 1, used + h, i + step
+  end
+  return k, used
+end
+
+local function setRow(r, e, width)
+  local names = {}
+  if db.slim and not clicked[e.key] then
+    r.sub:SetText("")
+    r.who:SetText(people(e.who))
+    local w = math.min(math.floor(width * .45), math.ceil(r.who:GetUnboundedStringWidth()) + 1)   -- the title is cut first
+    r.who:SetWidth(w)
+    r.title:SetPoint("TOPRIGHT", r, "TOPRIGHT", -w - 12, -3)
+  else
+    if not db.slim then names = nameLines(e, width) end
+    r.sub:SetText(describe(e))
+    r.who:SetText("")
+    r.title:SetPoint("TOPRIGHT", r, "TOPRIGHT", -6, -3)
+  end
+  for j, s in ipairs(r.names) do s:SetText(names[j] or "") end
+  r.title:SetText(e.title)
+  r.strip:SetColorTexture(unpack(COLOR[e.kind]))
+end
 
 function draw(list)
   if testing then list = SAMPLE end
   entries = list
+  if Box.drag and (db.folded or db.locked) then Box.stop() end
   local n, open = #list, not db.folded
-  scroll = math.max(0, math.min(scroll, n - db.lines))
   if not testing and (closed or not dm or not db.raid and IsInRaid()) then F:Hide() return end   -- up the whole time while grouped with the DM
   local compared = dm == me and next(peers) or dm ~= me and dm and peers[dm] and peers[dm].log
   if not testing and db.quiet and n == 0 and compared and not settingsOpen() then F:Hide() return end   -- his choice: only when something is off
@@ -1854,33 +2027,71 @@ function draw(list)
   F.hid.text:SetText("(" .. hidden .. " hidden)")
   F.hid:SetShown(hidden > 0 and compared and not testing or false)
   F.fold.text:SetText(open and "-" or "+")
+
+  -- What fits: the number of quests asked for (dragged up or down: what the mouse's height holds), never more than the screen does.
+  local sized = Box.drag and Box.drag.tall
+  local width, most, unit = Box.drag and Box.drag.w or db.width, sized and MOST_ROWS or db.lines, db.slim and Box.SLIM or ROW
+  local space = (sized and Box.drag.h or UIParent:GetHeight() / db.scale) - HEAD - FOOT
+  local function measure(w)
+    local atEnd = fit(list, n, -1, most, space, w)   -- so that the last quest can be scrolled fully into sight
+    scroll = math.max(0, math.min(scroll, n - atEnd))
+    local k, used = fit(list, scroll + 1, 1, most, space, w)
+    return k, used, n - atEnd
+  end
+  local rowWidth = width
+  local k, used, furthest = measure(rowWidth)
+  local bar = open and k < n
+  if bar then   -- rows end left of the scroll bar, which can push names onto one more line
+    rowWidth = width - Box.BAR
+    k, used, furthest = measure(rowWidth)
+  end
+
   local y = HEAD
-  for i, r in ipairs(rows) do
-    local e = open and i <= db.lines and list[i + scroll] or nil
+  for i = 1, math.max(#rows, open and k or 0) do
+    rows[i] = rows[i] or newRow()
+    local r, e = rows[i], open and i <= k and list[i + scroll] or nil
     r.e = e
     if e then
-      local names = nameLines(e)
-      for j, s in ipairs(r.names) do s:SetText(names[j] or "") end
-      r:SetHeight(ROW + #names * LINE)
+      local h = rowHeight(e, rowWidth)
+      r:SetHeight(h)
       r:ClearAllPoints()
       r:SetPoint("TOPLEFT", F, "TOPLEFT", 0, -y)
-      r:SetPoint("TOPRIGHT", F, "TOPRIGHT", 0, -y)
-      y = y + ROW + #names * LINE
-      r.title:SetText(e.title)
-      r.sub:SetText(describe(e))
-      r.strip:SetColorTexture(unpack(COLOR[e.kind]))
+      r:SetPoint("TOPRIGHT", F, "TOPRIGHT", bar and -Box.BAR or 0, -y)
+      y = y + h
+      setRow(r, e, rowWidth)
       if r.key ~= e.key then r.fade:Stop() end
       if db.glow and loud[e.key] and GetTime() - shown[e.key] < .5 then r.fade:Play() end
       r.key = e.key
       r:Show()
     else r.key = nil r:Hide() end
   end
-  local extra = open and n - db.lines or 0
-  F.more:SetText(extra > 0 and extra .. " more, scroll" or "")
-  local line = db.count or extra > 0   -- the bottom line
+
+  if Box.drag then   -- "Room for N quests": a list shorter than the space counts on at the normal row height
+    local room = k + (k == n and math.floor(math.max(0, space - used) / unit) or 0)
+    Box.drag.room = sized and math.max(Box.FEWEST, math.min(MOST_ROWS, room)) or db.lines
+  end
+  local extra = open and n - k or 0
+  local grip = open and not db.locked
+  F.more:SetText(extra > 0 and not Box.drag and extra .. " more" or "")
+  F.more:SetPoint("RIGHT", F.foot, "RIGHT", grip and -19 or -7, 0)
+  local line = db.count or extra > 0 or Box.drag ~= nil   -- the bottom line
   F.foot:SetShown(line)
-  F.status:SetShown(db.count)
-  F:SetHeight(y + (line and FOOT or 3))
+  F.status:SetShown(db.count or Box.drag ~= nil)
+  local bottom = line and FOOT or grip and db.slim and 14 or 3   -- without that line the corner would sit on a one-line row's names
+  if db.tall and open then y = math.max(y, HEAD + math.min(db.lines, math.floor(space / unit)) * unit) end
+  F:SetWidth(width)
+  local high = Box.drag and math.max(Box.drag.h, sized and 0 or y + bottom) or y + bottom   -- dragged: the mouse's
+  if Box.held and bar and IsMouseButtonDown("LeftButton") then high = math.max(high, Box.held) Box.held = high else Box.held = nil end
+  F:SetHeight(high)
+  F.grip:SetShown(grip)
+  F.bar:SetShown(bar)
+  if bar then
+    Box.sliding = true
+    F.bar:SetPoint("BOTTOMRIGHT", F, "BOTTOMRIGHT", -1, bottom + 1)
+    F.bar:SetMinMaxValues(0, furthest)
+    F.bar:SetValue(scroll)
+    Box.sliding = false
+  end
   F:Show()
   foot()
   drawSettings()
@@ -2170,7 +2381,7 @@ function command(input)
     soon("hello", 0.5, function() hello("*") end)
   elseif word == "test" then
     testing = not testing
-    if testing then db.folded = false say("sample list on. Drag it by the top bar. /qdm test again to close it.") end
+    if testing then db.folded = false say("sample list on. Drag it by the top bar, stretch it by the bottom right corner, Alt + click a line to see a quest. /qdm test again to close it.") end
     update()
   elseif word == "journal" or word == "matrix" then ns.toggleMatrix()
   elseif word == "zones" then ns.toggleMatrix("zones")
@@ -2187,9 +2398,13 @@ function command(input)
     if not dm then say("the box shows when you're grouped with the dungeon master. /qdm test to see it now.")
     elseif db.quiet then say("the box is hidden while all quests match. The gear or /qdm stay changes that.") end
   elseif word == "reset" then
+    Box.stop()
     db.pos, db.locked = nil, nil
-    place()
+    for _, o in ipairs(STEPS) do if o.key ~= "dark" then db[o.key] = o.normal end end   -- size, number of quests, width
+    dress()
+    refresh()
     drawSettings()
+    if ns.pageChanged then for _, w in ipairs({ "drag", "size", "lines", "width" }) do ns.pageChanged(w) end end
   else
     for _, o in ipairs(TOGGLES) do
       if o.word == word then
@@ -2217,7 +2432,14 @@ function E.PLAYER_LOGIN()
   db.matrix = db.matrix or {}
   if db.version ~= VERSION then db.version, db.matrix.learned = VERSION, nil end   -- chains others sent: start fresh, in case some were wrong
   ns.settings, ns.db = db.matrix, db
-  for _, o in ipairs(STEPS) do db[o.key] = db[o.key] or o.normal end
+  for _, o in ipairs(STEPS) do   -- missing or silly: the normal value
+    local v = tonumber(db[o.key])
+    if v and v == v then
+      if o.step >= 1 then v = math.floor(v / o.step + .5) * o.step end
+      db[o.key] = math.max(o.min, math.min(o.max, v))
+    else db[o.key] = o.normal end
+  end
+  db.tall, db.slim = db.tall == true, db.slim == true
   for _, k in ipairs({ "arrows", "click", "abandon", "fromNPC", "fromShare", "lack", "extra", "notes", "glow", "reopen", "count", "raid", "news" }) do if db[k] == nil then db[k] = true end end
   db.rate = db.rate or RATE
   if db.rate < FAST then db.rate = FAST elseif db.rate == 300 then db.rate = 60   -- the choices were different before
