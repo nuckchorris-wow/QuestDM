@@ -2507,12 +2507,12 @@ local function drawRows()
   else W.count:SetText(#list == 0 and "" or (list[1].land and list[1].land .. ": " or "") .. "big chains in " .. #list .. (#list == 1 and " zone" or " zones")) end
 end
 
-local function best(z, open)   -- where to start: what I'm on, else the one closest to my level that I can pick up now
+local function best(z, open)   -- where to start: what I'm on, else the one closest to my level that I can pick up now, else one that needs another quest first
   local pick, worth
   for _, c in ipairs(open) do
     local how, _, line = where(c, z)
     if line and how ~= "wait" and hard(c.entry.low, c.entry.high) < 1 then
-      local n = (how == "ready" and 300 or how == "on" and 200 or 100) - (hard(c.entry.low, c.entry.high) == -1 and 80 or 0) - math.abs(c.entry.low - Z.level())
+      local n = (how == "ready" and 300 or how == "on" and 200 or how == "first" and -1000 or 100) - (hard(c.entry.low, c.entry.high) == -1 and 80 or 0) - math.abs(c.entry.low - Z.level())
       if not worth or n > worth then pick, worth = c, n end
     end
   end
@@ -2522,7 +2522,7 @@ end
 local LAST = { done = 2, race = 3 }   -- the others keep their order, by level
 local IDLE = { done = "Done", race = "Not for your race", stuck = "Nothing you can do here right now" }
 local SHORT = { ready = "turn one in", on = "you're on it", done = "done", race = "not for your race", stuck = "nothing to do now", first = "another quest first" }
-local SAY = { ready = "Next here: ", on = "Next here: ", open = "Start here: " }
+local SAY = { ready = "Next here: ", on = "Next here: ", open = "Start here: ", first = "After another quest: " }
 function Z.K.race(bit)
   local id = Z.K.BITS[bit]
   if not id then id = 1 while 2 ^ (id - 1) < bit do id = id + 1 end end
@@ -2587,7 +2587,7 @@ local function drawBoxes(z)
     if class and class ~= Z.K.mine() then W.now:SetText("Another class's quests. Arrows show where they start.")
     elseif pick then
       local how, first, line = where(pick, z)
-      W.now:SetText(SAY[how] .. "|cffffd100" .. titleOf(pick.start) .. "|r. " .. line)
+      W.now:SetText((SAY[how] or "") .. "|cffffd100" .. titleOf(pick.start) .. "|r. " .. line)
       W.pair:SetText(P.line({ first }))
     else
       local soon, from

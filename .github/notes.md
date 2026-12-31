@@ -1,2 +1,2 @@
-# 1.12.0
-Alt + click a quest in the box to see what it is in the quest journal, before you ask for it. Nothing is shared or asked by that. Drag the box's bottom right corner to make it wider or show up to 30 quests, with a scroll bar when there are more. New display options: quests shown at once, box width, one line per quest, keep the box at full height. Update: unzip over the old folder and restart WoW.
+# 1.12.1
+Fixed: the class quests page could come up empty for your own class. Every class now sees all of its quests, at every level. If the best quest to start needs another quest first, the page says which one and where it starts. Update: unzip over the old folder and restart WoW.
