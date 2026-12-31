@@ -1373,9 +1373,10 @@ local function newCard()
   b.faces = {}
   b:SetScript("OnEnter", tip)
   b:SetScript("OnLeave", untip)
+  b:SetScript("OnMouseDown", function(self, button) Z.T.grab(self, button) end)
   b:SetScript("OnClick", function(self, button)
     local e = self.e
-    if not e then return end
+    if not e or Z.T.dragged then return end   -- he moved the tree
     local class = tree.chain and tree.chain.class   -- class quests: the group is never asked about them
     if button == "RightButton" and e.id and not e.first then
       local to = P.pick(e.id)
@@ -1431,7 +1432,7 @@ local function newBlock(i)
 end
 
 local function moveTo(x, y)   -- the tree under its page. Never further than its edges
-  local w, h = W.canvas:GetWidth(), W.canvas:GetHeight()
+  local w, h = W.canvas:GetWidth() / Z.T.zoom, W.canvas:GetHeight() / Z.T.zoom   -- how much of it is in sight
   W.x = math.max(0, math.min(x, W.inside:GetWidth() - w))
   W.y = math.max(0, math.min(y, W.inside:GetHeight() - h))
   W.inside:SetPoint("TOPLEFT", W.canvas, "TOPLEFT", -W.x, W.y)
@@ -1533,23 +1534,13 @@ local function build()
   W.canvas:SetClipsChildren(true)
   W.canvas:EnableMouse(true)
   W.canvas:EnableMouseWheel(true)
-  W.canvas:SetScript("OnMouseWheel", function(_, delta)
-    W.moved = true
-    if IsShiftKeyDown() then moveTo(W.x - delta * 80, W.y) else moveTo(W.x, W.y - delta * 60) end
-  end)
+  W.canvas:SetScript("OnMouseWheel", Z.T.wheel)
   W.inside = CreateFrame("Frame", nil, W.canvas)
-  W.canvas:SetScript("OnMouseDown", function()   -- hold and move, like a map
-    local k = W:GetEffectiveScale()
-    local x, y = GetCursorPosition()
-    local fromX, fromY = W.x + x / k, W.y - y / k
-    W.canvas:SetScript("OnUpdate", function()
-      if not IsMouseButtonDown("LeftButton") then return W.canvas:SetScript("OnUpdate", nil) end
-      local a, b = GetCursorPosition()
-      W.moved = true
-      moveTo(fromX - a / k, fromY + b / k)
-    end)
+  W.canvas:SetScript("OnMouseDown", Z.T.grab)
+  W.canvas:SetScript("OnMouseUp", function()
+    W.canvas:SetScript("OnUpdate", nil)
+    Z.T.dragged = false
   end)
-  W.canvas:SetScript("OnMouseUp", function() W.canvas:SetScript("OnUpdate", nil) end)
   W.canvas:SetScript("OnHide", function() W.canvas:SetScript("OnUpdate", nil) end)
   W.empty = text(W.right, "GameFontHighlight", "CENTER")
   W.empty:SetPoint("CENTER", W.canvas, "CENTER", 0, 20)
@@ -1585,6 +1576,7 @@ local function build()
     if ns.pageChanged then ns.pageChanged("whole") end   -- the same switch in the game's options
     ns.matrixRefresh(true)
   end)
+  Z.T.build()
   Z.build()
   size()
   place()
@@ -1720,10 +1712,15 @@ local function folded(e)   -- the names in a card that stands for several steps
 end
 
 local function drawTree()
-  local c, w, h = tree.chain, W.canvas:GetWidth(), W.canvas:GetHeight()
-  local wide, high = tree.width + 40, tree.rows * STEP_Y - (STEP_Y - CARD_H) + 40
+  local c, wide, high = tree.chain, tree.width + 40, tree.rows * STEP_Y - (STEP_Y - CARD_H) + 40
+  Z.T.wide, Z.T.high = wide, math.max(1, high)
+  if not W.moved then Z.T.zoom = Z.T.start() end
+  local k = Z.T.zoom
+  local w, h = W.canvas:GetWidth() / k, W.canvas:GetHeight() / k
+  W.inside:SetScale(k)
   W.inside:SetSize(math.max(w, wide), math.max(h, high))
   local shiftX = (math.max(w, wide) - tree.width) / 2 - tree.left
+  Z.T.shift = shiftX
   local function top(e) return 22 + (e.layer - 1) * STEP_Y end
   local where, focus, sought = #people > 1 and crowd() or EMPTY, nil, nil
   for i = 1, math.max(#tree.cards, #W.cards) do
@@ -1766,7 +1763,7 @@ local function drawTree()
     n = n + 1
     local l = W.lines[n] or W.inside:CreateLine(nil, "BACKGROUND")
     W.lines[n] = l
-    l:SetThickness(lit and 4 or 3)
+    l:SetThickness((lit and 4 or 3) * math.max(1, .5 / k))   -- far out they'd get too thin to see
     if lit then l:SetColorTexture(.8, .62, .2, 1) else l:SetColorTexture(.34, .31, .27, 1) end
     l:SetStartPoint("TOPLEFT", W.inside, x1, -y1)
     l:SetEndPoint("TOPLEFT", W.inside, x2, -y2)
@@ -1796,6 +1793,90 @@ local function drawTree()
     focus = sought or focus or tree.cards[1]
     moveTo(focus and focus.x + shiftX - w / 2 or 0, focus and top(focus) - h * .3 or 0)
   end
+end
+
+---------------------------------------------------------------------------------------------------
+-- Zooming and moving the tree. The wheel zooms in on the mouse, holding the left button moves it, also from on top of a card.
+-- Z.T.zoom = how big it's drawn. A chain that opens is made small enough to fit, down to AUTO, unless a size was picked by hand
+-- (options().zoom). "Fit" forgets that again and shows all of it, down to LOW.
+---------------------------------------------------------------------------------------------------
+Z.T = { zoom = 1, shift = 0, wide = 1, high = 1, LOW = .3, AUTO = .6, STEP = 1.15 }
+function Z.T.fit(low) return math.max(low, math.min(1, W.canvas:GetWidth() / Z.T.wide, W.canvas:GetHeight() / Z.T.high)) end
+function Z.T.start()   -- the size a chain opens with
+  local k = options().zoom
+  return type(k) == "number" and k == k and math.max(Z.T.LOW, math.min(1, k)) or Z.T.fit(Z.T.AUTO)
+end
+function Z.T.by(steps, x, y)   -- x, y = what stays in its place, from the top left corner of the page. The middle if left out
+  local old = Z.T.zoom
+  local k = math.max(Z.T.LOW, math.min(1, old * Z.T.STEP ^ steps))
+  if k > .97 then k = 1 end
+  if k == old or not (tree and tree.cards[1]) then return end
+  x, y = x or W.canvas:GetWidth() / 2, y or W.canvas:GetHeight() / 2
+  local atX, atY = W.x + x / old - Z.T.shift, W.y + y / old
+  untip()
+  options().zoom, Z.T.zoom, W.moved = k, k, true
+  drawTree()
+  moveTo(atX + Z.T.shift - x / k, atY - y / k)
+  Z.T.buttons()
+end
+function Z.T.all()
+  if not (tree and tree.cards[1]) then return end
+  options().zoom, Z.T.zoom, W.moved = nil, Z.T.fit(Z.T.LOW), true
+  drawTree()
+  moveTo((W.inside:GetWidth() - W.canvas:GetWidth() / Z.T.zoom) / 2, 0)
+  Z.T.buttons()
+end
+function Z.T.wheel(_, delta)
+  if IsShiftKeyDown() then
+    W.moved = true
+    return moveTo(W.x - delta * 80 / Z.T.zoom, W.y)
+  end
+  local k, left, top = W.canvas:GetEffectiveScale(), W.canvas:GetLeft(), W.canvas:GetTop()
+  local x, y = GetCursorPosition()
+  if left and top then x, y = x / k - left, top - y / k else x, y = nil, nil end
+  Z.T.by(delta, x, y)
+end
+function Z.T.grab(_, button)   -- hold and move, like a map. A small wobble is still a click
+  Z.T.dragged = false
+  if button == "RightButton" then return end
+  local k = W.inside:GetEffectiveScale()
+  local x, y = GetCursorPosition()
+  local fromX, fromY = W.x + x / k, W.y - y / k
+  W.canvas:SetScript("OnUpdate", function()
+    if not IsMouseButtonDown("LeftButton") then return W.canvas:SetScript("OnUpdate", nil) end
+    local a, b = GetCursorPosition()
+    if not Z.T.dragged then
+      if math.abs(a - x) + math.abs(b - y) < 6 then return end
+      Z.T.dragged = true
+      untip()
+    end
+    W.moved = true
+    moveTo(fromX - a / k, fromY + b / k)
+  end)
+end
+function Z.T.build()
+  W.zoom = {}
+  for i, t in ipairs({ { "-", 24, 678, "Zoom out", function() Z.T.by(-2) end }, { "+", 24, 706, "Zoom in", function() Z.T.by(2) end }, { "Fit", 42, 734, "Show the whole chain", function() Z.T.all() end } }) do
+    local b = CreateFrame("Button", nil, W, "UIPanelButtonTemplate")
+    b:SetSize(t[2], 22)
+    b:SetPoint("BOTTOMLEFT", W, "BOTTOMLEFT", t[3], 8)
+    b:SetText(t[1])
+    b:SetScript("OnClick", t[5])
+    b:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      GameTooltip:SetText(t[4], 1, .82, 0)
+      GameTooltip:AddLine("The mouse wheel zooms too. Hold the left button to move the chain around.", 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    W.zoom[i] = b
+  end
+end
+function Z.T.buttons()   -- only with a tree, and not under a long line at the bottom
+  local on = Z.Q.view().deep == 2 and tree ~= nil and tree.cards[1] ~= nil and W.note:GetUnboundedStringWidth() < 400
+  for _, b in ipairs(W.zoom) do b:SetShown(on) end
+  W.zoom[1]:SetEnabled(Z.T.zoom > Z.T.LOW)
+  W.zoom[2]:SetEnabled(Z.T.zoom < 1)
 end
 
 function Z.ring(b, on)   -- a thin bright edge around the card of the quest I came to see
@@ -1846,6 +1927,7 @@ local function foot()
   W.twice:SetShown(twice)
   W.twice.says:SetShown(twice)
   W.note:SetText(W.said or "")
+  Z.T.buttons()
   W.whole:SetText(options().whole and "Show less" or tree.hidden > 0 and "Show all (" .. tree.hidden .. " more)" or "Show every step")
   if over then tip(over) end
 end
@@ -2887,7 +2969,7 @@ function Z.Q.from(id, deep)
   local v, tab = Z.Q.view()
   local c, z = tree and tree.chain, chosen()
   local name = v.deep > 1 and c and Z.Q.name(c) or z and z.name or tab == "zones" and "Chains by zone" or tab == "class" and "Class quests" or tab == "search" and "the search" or "My chains"
-  return { id = id, quest = id, deep = deep, name = name, search = tab == "search" and not Z.visits[1], x = W.x, y = W.y, moved = W.moved, first = first, rows = Z.first, boxes = Z.y }
+  return { id = id, quest = id, deep = deep, name = name, search = tab == "search" and not Z.visits[1], x = W.x, y = W.y, zoom = Z.T.zoom, moved = W.moved, first = first, rows = Z.first, boxes = Z.y }
 end
 
 -- The quest the box asked for (Alt + click), now that there's an index: its page, as a visit. There's only ever one of those:
@@ -2897,7 +2979,7 @@ function Z.Q.box()
   Z.want = nil
   for i, old in ipairs(Z.visits) do
     if old.box then
-      t.name, t.search, t.x, t.y, t.moved, t.first, t.rows, t.boxes = old.name, old.search, old.x, old.y, old.moved, old.first, old.rows, old.boxes
+      t.name, t.search, t.x, t.y, t.zoom, t.moved, t.first, t.rows, t.boxes = old.name, old.search, old.x, old.y, old.zoom, old.moved, old.first, old.rows, old.boxes
       while Z.visits[i] do table.remove(Z.visits) end
       break
     end
@@ -2921,7 +3003,7 @@ end
 function Z.back()
   local t = table.remove(Z.visits)
   if not t then return end
-  W.x, W.y, W.moved, first, Z.first, Z.y = t.x, t.y, t.moved, t.first, t.rows, t.boxes
+  W.x, W.y, Z.T.zoom, W.moved, first, Z.first, Z.y = t.x, t.y, t.zoom, t.moved, t.first, t.rows, t.boxes
   untip()
   draw()
   ns.matrixRefresh(true)

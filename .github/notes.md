@@ -1,2 +1,2 @@
-# 1.13.0
-New: a Search tab in the quest journal, or type /qdm search and part of a quest's name. It shows where you are with the quest, who gives it, an arrow to get there, and every other quest you can do that wants the same mobs, so you can do them together. Whoever searches needs Questie. Update: unzip over the old folder and restart WoW.
+# 1.13.5
+New: zoom a quest chain in the journal with the mouse wheel or the - and + buttons, and hold the left mouse button to move it around, also from on top of a quest. Fit shows the whole chain. Big chains open smaller by themselves, and the size you pick is remembered. The wheel used to scroll the chain: now it zooms. Update: unzip over the old folder and restart WoW.
