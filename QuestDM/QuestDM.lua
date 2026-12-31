@@ -21,7 +21,7 @@
 
 local ns = select(2, ...)   -- shared with Matrix.lua
 local PREFIX, PROTO = "QuestDM", "1"
-local VERSION, PAGE = "1.12.1", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
+local VERSION, PAGE = "1.13.0", "github.com/nuckchorris-wow/QuestDM"   -- the only place updates come from
 local WAIT = 15        -- seconds everyone gets to pick a new quest up too before a line shows
 local NOTE = 20        -- seconds a line stays when there is nothing left to fix
 local FAST = 1         -- "in town": everything shows within about a second, nobody gets time to catch up first
@@ -1672,7 +1672,7 @@ local COMMANDS = {   -- these do something once, so they have no on and off. sur
     "Opens a big book with your quest chains. Pick one on the left and it shows as a tree: what's done, where you are, what's next and where the chain ends. Class icons show where the others are.",
     "Quests for a profession stay hidden until you learn it.",
     "The chains come from Questie's quest database. Only one person in the group needs Questie: their addon sends the chains to the others.",
-    "The tabs at the bottom show the big chains by zone, with the dungeons, and every class's quests (/qdm classes)." } },
+    "The tabs at the bottom show the big chains by zone, with the dungeons, every class's quests (/qdm classes) and a search by quest name (/qdm search)." } },
   { word = "zones", page = true, verb = "Open", text = "Chains by zone", tip = {
     "Opens the quest journal on its second tab: the big quest chains, by the zone they start in, with who gives the first quest and where. Good to look at while you fly somewhere.",
     "You need Questie yourself for this page." } },
@@ -2386,6 +2386,7 @@ function command(input)
   elseif word == "journal" or word == "matrix" then ns.toggleMatrix()
   elseif word == "zones" then ns.toggleMatrix("zones")
   elseif word == "classes" then ns.toggleMatrix("class")
+  elseif word == "search" then ns.findQuest(rest)
   elseif word == "menu" then openOptions()
   elseif word == "check" then
     checkNow()

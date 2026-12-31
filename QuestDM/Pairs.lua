@@ -38,6 +38,14 @@ local function sorted(set, by)
   return t
 end
 
+local function once(index, number, id)   -- a quest you do one time, for any class, not for a holiday: only those are compared
+  if index.class[id] or number("specialFlags", id) % 2 == 1 then return false end
+  local flags = number("questFlags", id)
+  for _, b in ipairs(AGAIN) do if math.floor(flags / b) % 2 == 1 then return false end end
+  return number("zoneOrSort", id) >= 0 or index.skill[id] ~= nil
+end
+ns.canPair = once
+
 local function find(env, pause)
   local index, lib, number = env.index, env.lib, env.number
   local function read(kind, field, id)
@@ -111,16 +119,9 @@ local function find(env, pause)
     end
     return out
   end
-  local function once(id)   -- a quest you do one time, not for a holiday
-    if index.class[id] or number("specialFlags", id) % 2 == 1 then return false end
-    local flags = number("questFlags", id)
-    for _, b in ipairs(AGAIN) do if math.floor(flags / b) % 2 == 1 then return false end end
-    return number("zoneOrSort", id) >= 0 or index.skill[id] ~= nil
-  end
-
   local want, by = {}, {}   -- [quest] = wants(), [mob] = the quests that want it
   for _, id in ipairs(sorted(index.level)) do
-    if once(id) then
+    if once(index, number, id) then
       local w = wants(id)
       if #w > 0 then
         want[id] = w
